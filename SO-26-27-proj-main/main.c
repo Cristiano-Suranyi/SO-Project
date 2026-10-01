@@ -6,6 +6,8 @@
 #include "datacenter.h"
 #include "constants.h"
 
+#include <fcntl.h>
+
 int main(int argc, char **argv){
 	DataCenter dc;
 	datacenter_init(&dc);
@@ -41,13 +43,21 @@ int main(int argc, char **argv){
 		return 1;
 	}
 
+	char *confFiles;
+
+	int i=0;
+
 	while(1){
-		
-		switch (get_next_command(STDIN_FILENO)){
+
+		int fd = open(confFiles[i], O_RDONLY);
+
+		if (fd == -1){continue;} //try again
+
+		switch (get_next_command(fd)){     //alterei para fd
 			case CMD_DEFINE: {
 				VMType vmtype;
 
-				if (parse_define(STDIN_FILENO, &vmtype) != 0) {
+				if (parse_define(fd, &vmtype) != 0) {
 					fprintf(stderr, "Invalid define command. See H (help) for usage.\n");
 					continue;
 				}
@@ -65,7 +75,7 @@ int main(int argc, char **argv){
 			case CMD_RESERVE: {
 				Reservation reservation = {0};
 
-				size_t num_items = parse_reserve(STDIN_FILENO, &reservation, MAX_RESERVATIONS_ITEMS);
+				size_t num_items = parse_reserve(fd, &reservation, MAX_RESERVATIONS_ITEMS);   //alterei para fd
 
 				if (num_items == 0) {
 					fprintf(stderr, "Invalid reserve command. See H (help) for usage.\n");
@@ -85,7 +95,7 @@ int main(int argc, char **argv){
 			case CMD_EXECUTE:
 				char id[MAX_STRING_SIZE];
 
-				if(parse_execute(STDIN_FILENO, id) != 0){
+				if(parse_execute(fd, id) != 0){     //alterei para fd
 					fprintf(stderr, "Invalid execute command. See H (help) for usage.\n");
 					continue;
 				}
@@ -110,7 +120,7 @@ int main(int argc, char **argv){
 			case CMD_WAIT:
 				unsigned int delay;
 
-				if(parse_wait(STDIN_FILENO, &delay) != 0){
+				if(parse_wait(fd, &delay) != 0){      //alterei para fd
 					fprintf(stderr, "Invalid wait command. See H (help) for usage.\n");
 					continue;
 				}
@@ -142,5 +152,9 @@ int main(int argc, char **argv){
 				datacenter_destroy(&dc);
 				return 0;
 		}
+	
+	close(fd);
+	i++; //next file .conf
+
 	}
 }
