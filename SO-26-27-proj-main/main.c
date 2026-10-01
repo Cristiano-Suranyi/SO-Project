@@ -10,8 +10,8 @@ int main(int argc, char **argv){
 	DataCenter dc;
 	datacenter_init(&dc);
 
-	if (argc != 5) {
-    fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpus>\n", argv[0]);
+	if (argc != 6) { // Update to 6 agrc, as we have added <INPUT_DIR>
+    fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpus> <input_dir>\n", argv[0]); // <INPUT_DIR>  
     return 1;
   }
 
@@ -19,11 +19,13 @@ int main(int argc, char **argv){
 	size_t ram;
 	size_t disk;
 	double cpu;
-
+	
 	if (parse_size_t_arg(argv[1], &servers) != 0 ||
 			parse_size_t_arg(argv[2], &ram) != 0 ||
 			parse_size_t_arg(argv[3], &disk) != 0 ||
-			parse_double_arg(argv[4], &cpu) != 0) {
+			parse_double_arg(argv[4], &cpu) != 0 ||
+			path_exists(argv[5]) == 0) //Check whether the relative path exists, given that we have added <INPUT_DIR>
+			{
 		fprintf(stderr, "Invalid command line arguments.\n");
 		return 1;
 	}
@@ -40,6 +42,7 @@ int main(int argc, char **argv){
 	}
 
 	while(1){
+		
 		switch (get_next_command(STDIN_FILENO)){
 			case CMD_DEFINE: {
 				VMType vmtype;
