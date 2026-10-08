@@ -35,4 +35,15 @@ int file_exists(const char *path);
  */
 int absolute_path(const char *path, char *buffer, size_t size);
 
+/**
+ * Procura todos os ficheiros numa diretoria que terminem com uma determinada extensão.
+ * Aloca dinamicamente o vetor de strings retornado em 'files'.
+ *
+ * @param input_Dir Caminho para a diretoria de entrada a procurar.
+ * @param typeFile  Extensão a filtrar (ex: ".conf").
+ * @param files     Endereço do ponteiro (char ***) para atualizar o vetor no chamador.
+ * @return Número total de ficheiros encontrados, ou 0 se ocorrer erro / nenhum encontrado.
+ */
+int listFiles(const char *input_Dir, const char *typeFile, char ***files);
+
 #endif // FILESYSTEM__H
