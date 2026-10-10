@@ -43,7 +43,7 @@ int main(int argc, char **argv){
 		return 1;
 	}
 
-	char ***confFiles = NULL;
+	char **confFiles = NULL;
 
 	int i=0, numFiles = listFiles(argv[5], ".conf", &confFiles); 
 

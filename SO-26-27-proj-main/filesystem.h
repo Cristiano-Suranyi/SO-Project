@@ -46,4 +46,12 @@ int absolute_path(const char *path, char *buffer, size_t size);
  */
 int listFiles(const char *input_Dir, const char *typeFile, char ***files);
 
+/**
+ * Copies all files and subdirectories from source_dir to dest_dir.
+ *
+ * @return 0 on success.
+ * @return 1 on error.
+ */
+int copy_directory_contents(const char *source_dir, const char *dest_dir);
+
 #endif // FILESYSTEM__H
