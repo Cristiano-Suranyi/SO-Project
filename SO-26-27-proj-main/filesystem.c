@@ -65,7 +65,7 @@ int listFiles(const char *input_Dir, const char *typeFile, char ***files){
     }
     
     size_t lenCurrent = strlen(current->d_name);
-    if(lenCurrent - lenTypeFile <=0 ){continue;}// tem de ser pelo menos a.conf
+    if(lenCurrent <= lenTypeFile ){continue;}// tem de ser pelo menos a.conf
 
     if(strcmp(current->d_name + (lenCurrent - lenTypeFile) ,typeFile) != 0){continue;}
 
@@ -78,7 +78,13 @@ int listFiles(const char *input_Dir, const char *typeFile, char ***files){
       }
     *files=tmp;
 
-    (*files)[count - 1] = strdup(current->d_name);
+    size_t path_len = strlen(input_Dir) + 1 + strlen(current->d_name) + 1;
+    char *full_path = malloc(path_len);
+
+    if (full_path != NULL) {
+        snprintf(full_path, path_len, "%s/%s", input_Dir, current->d_name);
+        (*files)[count - 1] = full_path;
+    }
 
   }
   closedir(dir);

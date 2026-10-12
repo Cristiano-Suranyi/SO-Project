@@ -57,7 +57,9 @@ int main(int argc, char **argv){
 			continue;
 		}
 
-		while(1){
+		int done = 0;
+
+		while(!done){
 
 			switch (get_next_command(fd)){     //alterei para fd
 				case CMD_DEFINE: {
@@ -155,7 +157,7 @@ int main(int argc, char **argv){
 					break;
 
 				case EOC:
-					datacenter_destroy(&dc);
+					done = 1;
 					break;
 			}
 		}
