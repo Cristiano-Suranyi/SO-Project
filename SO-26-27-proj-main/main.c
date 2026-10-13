@@ -41,7 +41,7 @@ int main(int argc, char **argv){
     .cpu = cpu
 	};
 
-	if(datacenter_configure(&dc, servers, &resources) != 0){
+	if (datacenter_configure(&dc, servers, &resources) != 0) {
 		fprintf(stderr, "Failed to configure Data Center.\n");
 		return 1;
 	}
