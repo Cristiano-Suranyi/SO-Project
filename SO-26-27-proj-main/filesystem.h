@@ -35,4 +35,24 @@ int file_exists(const char *path);
  */
 int absolute_path(const char *path, char *buffer, size_t size);
 
+/**
+ * Finds regular files in a directory whose names end with the given extension.
+ * The returned paths are sorted alphabetically.
+ *
+ * @param input_Dir Directory to search.
+ * @param typeFile File extension to filter, such as ".conf".
+ * @param files Address of the array that will contain the allocated file paths.
+ *
+ * @return Number of files found, 0 if no files match, or -1 on error.
+ */
+int listFiles(const char *input_Dir, const char *typeFile, char ***files);
+
+/**
+ * Copies all files and subdirectories from source_dir to dest_dir.
+ *
+ * @return 0 on success.
+ * @return 1 on error.
+ */
+int copy_directory_contents(const char *source_dir, const char *dest_dir);
+
 #endif // FILESYSTEM__H

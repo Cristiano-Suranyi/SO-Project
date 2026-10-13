@@ -121,6 +121,24 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
   Reservation *res = find_pending_reservation(dc, reservation_id);
   if (!res) return 1;
 
+  ////
+  for (size_t i = 0; i < res->num_vms; i++) {
+    VM *vm = res->vms[i];
+    
+    const char *origem = vm->type->input_folder;
+    
+    char destino[MAX_PATH_SIZE]; // Assume-se que tens esta constante ou algo como 1024
+    snprintf(destino, sizeof(destino), "/tmp/CloudIST/%s/%s", res->id, vm->id);
+    
+
+    if (copy_directory_contents(origem, destino) != 0) {
+        fprintf(stderr, "Erro ao copiar ficheiros para a VM %s\n", vm->id);
+        return 1; // Falha a execução se não conseguir copiar
+    }
+  }
+
+  /////
+  
   if (spawn_all_vms(res) != 0) return 1;
 
   res->state = RES_STATE_RUNNING;
