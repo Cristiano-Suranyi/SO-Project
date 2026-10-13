@@ -5,6 +5,7 @@
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 
 void datacenter_init(DataCenter *dc) {
   dc->servers = NULL;
@@ -83,6 +84,20 @@ int datacenter_define_VM(DataCenter *dc, VMType *type){
     return 1;
   }
   
+  // Evita overflow na conversão GB -> bytes.
+  rlim_t max_gb = ((rlim_t)-1) >> 30;
+  if (type->required.ram > max_gb || type->required.disk > max_gb) {
+    fprintf(stderr, "VM resources too large.\n");
+    return 1;
+  }
+
+  type->ram_bytes  = (rlim_t)type->required.ram  << 30;
+  type->disk_bytes = (rlim_t)type->required.disk << 30;
+  
+  unsigned int total_cpus = (unsigned int)dc->servers->total.cpu * (unsigned int)dc->num_servers;
+  unsigned int req_cpu = (unsigned int)type->required.cpu;
+  type->cpulimit = ((double)req_cpu / (double)total_cpus) * 100.0;
+
   dc->vm_types[dc->num_vm_types++] = *type;
 
   return 0;
@@ -121,13 +136,13 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
   Reservation *res = find_pending_reservation(dc, reservation_id);
   if (!res) return 1;
 
-  ////
+  
   for (size_t i = 0; i < res->num_vms; i++) {
     VM *vm = res->vms[i];
     
     const char *origem = vm->type->input_folder;
     
-    char destino[MAX_PATH_SIZE]; // Assume-se que tens esta constante ou algo como 1024
+    char destino[MAX_PATH_SIZE];
     snprintf(destino, sizeof(destino), "/tmp/CloudIST/%s/%s", res->id, vm->id);
     
 
@@ -137,7 +152,7 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
     }
   }
 
-  /////
+  
   
   if (spawn_all_vms(res) != 0) return 1;
 

@@ -238,10 +238,43 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 	dc->num_reservations--;
 }
 
-void spawn_vm_child(VM *vm) {
+void spawn_vm_child(VM *vm, Reservation *res) {
 	(void)vm; // To avoid warning.
 
 	// TODO: Limit RAM, DISK and use exec with cpulimit.
+
+	struct rlimit lim;
+
+    lim.rlim_cur = vm->type->ram_bytes;
+    lim.rlim_max = vm->type->ram_bytes;
+    if (setrlimit(RLIMIT_AS, &lim) == -1) {
+        perror("setrlimit RLIMIT_AS");
+        _exit(1);
+    }
+
+    lim.rlim_cur = vm->type->disk_bytes;
+    lim.rlim_max = vm->type->disk_bytes;
+    if (setrlimit(RLIMIT_FSIZE, &lim) == -1) {
+        perror("setrlimit RLIMIT_FSIZE");
+        _exit(1);
+    }
+
+	char vm_dir[MAX_PATH_SIZE];
+    snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST/%s/%s", res->id, vm->id);
+    
+    if (chdir(vm_dir) == -1) {
+        perror("Erro ao mudar de diretoria");
+        _exit(1);
+    }
+
+	char cpulimit_str[16];
+    snprintf(cpulimit_str, sizeof(cpulimit_str), "%.0f", vm->type->cpulimit);
+
+    execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpulimit_str, "--", vm->type->exec_path, NULL);
+
+    // Se o código chegar aqui, o execlp falhou
+    perror("Erro no exec");
+    exit(EXIT_FAILURE);
 
 	fprintf(stderr, "VM execution not implemented in base version.\n");
 }
@@ -252,7 +285,21 @@ int spawn_all_vms(Reservation *res) {
 
 		// TODO: Implement fork code. Set VM PID and update VM state to running.
 
-		spawn_vm_child(vm);
+		pid_t pid = fork();
+
+		if(pid < 0){
+			perror("Error executing fork");
+			return 1;
+		}
+		else if(pid == 0){
+			spawn_vm_child(vm, res);
+			exit(EXIT_FAILURE);
+		}
+		else{
+			vm->pid = pid;
+			vm->state = VM_STATE_RUNNING;
+		}
+
 
 	}
 
