@@ -36,13 +36,14 @@ int file_exists(const char *path);
 int absolute_path(const char *path, char *buffer, size_t size);
 
 /**
- * Procura todos os ficheiros numa diretoria que terminem com uma determinada extensão.
- * Aloca dinamicamente o vetor de strings retornado em 'files'.
+ * Finds regular files in a directory whose names end with the given extension.
+ * The returned paths are sorted alphabetically.
  *
- * @param input_Dir Caminho para a diretoria de entrada a procurar.
- * @param typeFile  Extensão a filtrar (ex: ".conf").
- * @param files     Endereço do ponteiro (char ***) para atualizar o vetor no chamador.
- * @return Número total de ficheiros encontrados, ou 0 se ocorrer erro / nenhum encontrado.
+ * @param input_Dir Directory to search.
+ * @param typeFile File extension to filter, such as ".conf".
+ * @param files Address of the array that will contain the allocated file paths.
+ *
+ * @return Number of files found, 0 if no files match, or -1 on error.
  */
 int listFiles(const char *input_Dir, const char *typeFile, char ***files);
 

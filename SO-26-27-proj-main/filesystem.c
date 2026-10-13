@@ -50,46 +50,131 @@ int absolute_path(const char *path, char *buffer, size_t size){
   return 0;
 }
 
-int listFiles(const char *input_Dir, const char *typeFile, char ***files){
-  DIR *dir = opendir(input_Dir);
-  if (dir == NULL){return 0;}
-  
-  struct dirent *current;
-  size_t count = 0;
-  size_t lenTypeFile = strlen(typeFile);
 
-  while((current = readdir(dir)) != NULL){
-    // Ignorar "." (diretoria atual) e ".." (diretoria pai)
-    if(strcmp(current->d_name, ".") == 0 || strcmp(current->d_name, "..") == 0) {
-      continue;
-    }
-    
-    size_t lenCurrent = strlen(current->d_name);
-    if(lenCurrent <= lenTypeFile ){continue;}// tem de ser pelo menos a.conf
+static int compare_file_paths(const void *a, const void *b) {
+    const char *first = *(const char * const *)a;
+    const char *second = *(const char * const *)b;
 
-    if(strcmp(current->d_name + (lenCurrent - lenTypeFile) ,typeFile) != 0){continue;}
+    return strcmp(first, second);
+}
 
-    count++;
-
-    char **tmp = realloc(*files, count * sizeof(char *));
-      if (!tmp) {
-        // Tratar falha de memória se necessário
-        break;
-      }
-    *files=tmp;
-
-    size_t path_len = strlen(input_Dir) + 1 + strlen(current->d_name) + 1;
-    char *full_path = malloc(path_len);
-
-    if (full_path != NULL) {
-        snprintf(full_path, path_len, "%s/%s", input_Dir, current->d_name);
-        (*files)[count - 1] = full_path;
+static void free_file_paths(char **files, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        free(files[i]);
     }
 
-  }
-  closedir(dir);
-  return (int)count;
+    free(files);
+}
 
+int listFiles(const char *input_Dir, const char *typeFile, char ***files) {
+    if (input_Dir == NULL || typeFile == NULL || files == NULL) {
+        return -1;
+    }
+
+    *files = NULL;
+
+    DIR *dir = opendir(input_Dir);
+
+    if (dir == NULL) {
+        return -1;
+    }
+
+    char **result = NULL;
+    size_t count = 0;
+    size_t type_len = strlen(typeFile);
+    int failed = 0;
+
+    while (1) {
+        errno = 0;
+        struct dirent *current = readdir(dir);
+
+        if (current == NULL) {
+            if (errno != 0) {
+                failed = 1;
+            }
+
+            break;
+        }
+
+        size_t name_len = strlen(current->d_name);
+
+        if (name_len < type_len) {
+            continue;
+        }
+
+        if (strcmp(current->d_name + name_len - type_len, typeFile) != 0) {
+            continue;
+        }
+
+        size_t path_len = strlen(input_Dir) + name_len + 2;
+        char *full_path = malloc(path_len);
+
+        if (full_path == NULL) {
+            failed = 1;
+            break;
+        }
+
+        int length = snprintf(
+            full_path,
+            path_len,
+            "%s/%s",
+            input_Dir,
+            current->d_name
+        );
+
+        if (length < 0 || (size_t)length >= path_len) {
+            free(full_path);
+            failed = 1;
+            break;
+        }
+
+        struct stat st;
+
+        if (stat(full_path, &st) != 0) {
+            free(full_path);
+            continue;
+        }
+
+        if (!S_ISREG(st.st_mode)) {
+            free(full_path);
+            continue;
+        }
+
+        if (count >= (size_t)INT_MAX) {
+            free(full_path);
+            failed = 1;
+            break;
+        }
+
+        char **tmp = realloc(result, (count + 1) * sizeof(*result));
+
+        if (tmp == NULL) {
+            free(full_path);
+            failed = 1;
+            break;
+        }
+
+        result = tmp;
+        result[count] = full_path;
+        count++;
+    }
+
+    if (closedir(dir) != 0) {
+        failed = 1;
+    }
+
+    if (failed) {
+        free_file_paths(result, count);
+        return -1;
+    }
+
+    if (count > 1) {
+        qsort(result, count, sizeof(*result), compare_file_paths);
+    }
+
+    *files = result;
+
+    return (int)count;
 }
 
 // Copies a file using POSIX file descriptors and handles partial writes.

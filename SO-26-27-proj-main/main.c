@@ -12,8 +12,8 @@ int main(int argc, char **argv){
 	DataCenter dc;
 	datacenter_init(&dc);
 
-	if (argc != 6) { // Update to 6 agrc, as we have added <INPUT_DIR>
-    fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpus> <input_dir>\n", argv[0]); // <INPUT_DIR>  
+	if (argc != 6) {
+    fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpus> <input_dir>\n", argv[0]);
     return 1;
   }
 
@@ -25,10 +25,13 @@ int main(int argc, char **argv){
 	if (parse_size_t_arg(argv[1], &servers) != 0 ||
 			parse_size_t_arg(argv[2], &ram) != 0 ||
 			parse_size_t_arg(argv[3], &disk) != 0 ||
-			parse_double_arg(argv[4], &cpu) != 0 ||
-			path_exists(argv[5]) == 0) //Check whether the relative path exists, given that we have added <INPUT_DIR>
-			{
+			parse_double_arg(argv[4], &cpu) != 0) {
 		fprintf(stderr, "Invalid command line arguments.\n");
+		return 1;
+	}
+
+	if (!path_exists(argv[5])) {
+		fprintf(stderr, "Invalid input directory.\n");
 		return 1;
 	}
 
@@ -45,9 +48,15 @@ int main(int argc, char **argv){
 
 	char **confFiles = NULL;
 
-	int i=0, numFiles = listFiles(argv[5], ".conf", &confFiles); 
+	int numFiles = listFiles(argv[5], ".conf", &confFiles);
 
-	for(i=0; i < numFiles; i++){
+	if (numFiles < 0) {
+		fprintf(stderr, "Failed to list configuration files.\n");
+		datacenter_destroy(&dc);
+		return 1;
+	}
+
+	for (int i = 0; i < numFiles; i++){
 
 		int fd = open(confFiles[i], O_RDONLY);
 
@@ -59,9 +68,9 @@ int main(int argc, char **argv){
 
 		int done = 0;
 
-		while(!done){
+		while (!done) {
 
-			switch (get_next_command(fd)){     //alterei para fd
+			switch (get_next_command(fd)) {
 				case CMD_DEFINE: {
 					VMType vmtype;
 
@@ -83,7 +92,7 @@ int main(int argc, char **argv){
 				case CMD_RESERVE: {
 					Reservation reservation = {0};
 
-					size_t num_items = parse_reserve(fd, &reservation, MAX_RESERVATIONS_ITEMS);   //alterei para fd
+					size_t num_items = parse_reserve(fd, &reservation, MAX_RESERVATIONS_ITEMS);
 
 					if (num_items == 0) {
 						fprintf(stderr, "Invalid reserve command. See H (help) for usage.\n");
@@ -100,10 +109,10 @@ int main(int argc, char **argv){
 					break;
 				}
 
-				case CMD_EXECUTE:
+				case CMD_EXECUTE: {
 					char id[MAX_STRING_SIZE];
 
-					if(parse_execute(fd, id) != 0){     //alterei para fd
+					if(parse_execute(fd, id) != 0){
 						fprintf(stderr, "Invalid execute command. See H (help) for usage.\n");
 						continue;
 					}
@@ -116,31 +125,35 @@ int main(int argc, char **argv){
 					printf("Finished reservation execution!\n");
 
 					break;
+				}
 
-				case CMD_LIST:
+				case CMD_LIST: {
 					if (datacenter_list(&dc) != 0) {
 						fprintf(stderr, "Failed to list VMs.\n");
 						continue;
 					}
 
 					break;
+				}
 
-				case CMD_WAIT:
+				case CMD_WAIT: {
 					unsigned int delay;
 
-					if(parse_wait(fd, &delay) != 0){      //alterei para fd
+					if(parse_wait(fd, &delay) != 0){
 						fprintf(stderr, "Invalid wait command. See H (help) for usage.\n");
 						continue;
 					}
 
 					datacenter_wait(delay);
 					break;
+				}
 
-				case CMD_INVALID:
+				case CMD_INVALID: {
 					fprintf(stderr, "Invalid Command. See H (help) for usage.\n");
 					break;
+				}
 
-				case CMD_HELP:
+				case CMD_HELP: {
 					printf(
 						"Spaces between arguments are allowed, but not after command end.\n"
 						"Available commands:\n"
@@ -152,18 +165,21 @@ int main(int argc, char **argv){
 						" H\n"
 					);
 					break;
+				}
 
-				case CMD_EMPTY:
+				case CMD_EMPTY: {
 					break;
+				}
 
-				case EOC:
+				case EOC: {
 					done = 1;
 					break;
+				}
 			}
 		}
 	
 		close(fd);
-		free(confFiles[i]); //liberta
+		free(confFiles[i]);
 	}
 
 	free(confFiles);
