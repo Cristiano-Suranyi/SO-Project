@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <errno.h>
+#include <signal.h>
 
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
 	for(size_t i = 0; i < dc->num_vm_types; i++){
@@ -238,25 +240,107 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 	dc->num_reservations--;
 }
 
-void spawn_vm_child(VM *vm) {
+void spawn_vm_child(VM *vm, Reservation *res) {
 	(void)vm; // To avoid warning.
 
 	// TODO: Limit RAM, DISK and use exec with cpulimit.
+
+	struct rlimit lim;
+
+    lim.rlim_cur = vm->type->ram_bytes;
+    lim.rlim_max = vm->type->ram_bytes;
+    if (setrlimit(RLIMIT_AS, &lim) == -1) {
+        perror("setrlimit RLIMIT_AS");
+        _exit(1);
+    }
+
+    lim.rlim_cur = vm->type->disk_bytes;
+    lim.rlim_max = vm->type->disk_bytes;
+    if (setrlimit(RLIMIT_FSIZE, &lim) == -1) {
+        perror("setrlimit RLIMIT_FSIZE");
+        _exit(1);
+    }
+
+	char vm_dir[MAX_PATH_SIZE];
+    snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST/%s/%s", res->id, vm->id);
+    
+    if (chdir(vm_dir) == -1) {
+        perror("Erro ao mudar de diretoria");
+        _exit(1);
+    }
+
+	char cpulimit_str[16];
+    snprintf(cpulimit_str, sizeof(cpulimit_str), "%.0f", vm->type->cpulimit);
+
+    execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpulimit_str, "--", vm->type->exec_path, NULL);
+
+    // Se o código chegar aqui, o execlp falhou
+    perror("Erro no exec");
+    exit(EXIT_FAILURE);
 
 	fprintf(stderr, "VM execution not implemented in base version.\n");
 }
 
 int spawn_all_vms(Reservation *res) {
-	for (size_t i = 0; i < res->num_vms; i++) {
-		VM *vm = res->vms[i];
+    for (size_t i = 0; i < res->num_vms; i++) {
+        VM *vm = res->vms[i];
+        pid_t pid = fork();
 
-		// TODO: Implement fork code. Set VM PID and update VM state to running.
+        if (pid == -1) {
+            int fork_error = errno;
 
-		spawn_vm_child(vm);
+            fprintf(stderr,
+                    "Failed to start VM %s: %s\n",
+                    vm->id,
+                    strerror(fork_error));
 
-	}
+            /*
+             * A fork failure must not leave earlier VMs running
+             * while this reservation is treated as unstarted.
+             */
+            for (size_t j = 0; j < i; j++) {
+                VM *started_vm = res->vms[j];
 
-	return 0;
+                if (started_vm->state != VM_STATE_RUNNING) {
+                    continue;
+                }
+
+                if (kill(started_vm->pid, SIGKILL) == -1 &&
+                    errno != ESRCH) {
+                    perror("Failed to stop VM process");
+                }
+
+                int status;
+                pid_t waited_pid;
+
+                do {
+                    waited_pid = waitpid(started_vm->pid, &status, 0);
+                } while (waited_pid == -1 && errno == EINTR);
+
+                if (waited_pid == started_vm->pid ||
+                    (waited_pid == -1 && errno == ECHILD)) {
+                    started_vm->pid = 0;
+                    started_vm->state = VM_STATE_RESERVED;
+                } else {
+                    fprintf(stderr,
+                            "Could not confirm termination of VM %s.\n",
+                            started_vm->id);
+                }
+            }
+
+            return 1;
+        }
+
+        if (pid == 0) {
+            spawn_vm_child(vm, res);
+            _exit(EXIT_FAILURE);
+        }
+
+        vm->pid = pid;
+        vm->state = VM_STATE_RUNNING;
+    }
+
+    return 0;
 }
 
 void wait_for_all_vms(Reservation *res) {

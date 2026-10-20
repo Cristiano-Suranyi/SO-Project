@@ -7,12 +7,16 @@
 #include "resources.h"
 #include "constants.h"
 #include "filesystem.h"
+#include <sys/resource.h>
 
 typedef struct VMType{
-  char id[MAX_STRING_SIZE];        // Id of VM type. eg: "V1"
-  char input_folder[MAX_PATH_SIZE];  // Folder with input for executable
-  char exec_path[MAX_PATH_SIZE];     // Path for executable
+  char id[MAX_STRING_SIZE];             // Id of VM type. eg: "V1"
+  char input_folder[MAX_PATH_SIZE];     // Folder with input for executable
+  char exec_path[MAX_PATH_SIZE];        // Path for executable
   Resources required;
+  rlim_t ram_bytes;
+  rlim_t disk_bytes;
+  double cpulimit;
 } VMType;
 
 typedef enum {
@@ -47,17 +51,17 @@ typedef enum {
 } ReservationState;
 
 typedef struct ReservationPair {
-    char vm_type_id[MAX_STRING_SIZE]; // VM type. e.g: "V1"       
-    size_t amount;                    // Amount of VMs with the given type being reserved.
-    size_t server_id;                 // Server where each VM will be running on.
+    char vm_type_id[MAX_STRING_SIZE];   // VM type. e.g: "V1"
+    size_t amount;                      // Amount of VMs with the given type being reserved.
+    size_t server_id;                   // Server where each VM will be running on.
 
-    VMType *vm_type;                   // Used for search optimization.
+    VMType *vm_type;                    // Used for search optimization.
 } ReservationItem;
 
 typedef struct Reservation {
 	char id[MAX_STRING_SIZE];                       // id of reservation.
 
-	ReservationItem items[MAX_RESERVATIONS_ITEMS];  // List of reservations items 
+	ReservationItem items[MAX_RESERVATIONS_ITEMS];  // List of reservations items
     size_t items_count;
 
 	VM *vms[MAX_RESERVATION_VMS];                   // List of VMs in this reservation.
@@ -66,8 +70,8 @@ typedef struct Reservation {
 } Reservation;
 
 typedef struct DataCenter {
-	Server *servers;			     // List of Servers.
-	size_t num_servers;              // Number of Servers.
+	Server *servers;			    // List of Servers.
+	size_t num_servers;             // Number of Servers.
 
 	VMType vm_types[MAX_VM_TYPES];
     size_t num_vm_types;
@@ -75,7 +79,7 @@ typedef struct DataCenter {
 	Reservation reservations[MAX_RESERVATIONS];
     size_t num_reservations;
 
-	int configured;		      // Wheter the datacenter is configured or not.
+	int configured;		            // Wheter the datacenter is configured or not.
 } DataCenter;
 
 /**
@@ -108,7 +112,7 @@ int datacenter_configure(DataCenter *dc, size_t num_pcs, Resources *resources);
  *
  * @param dc Pointer to a Data Center.
  * @param type Pointer to VM type.
- * 
+ *
  * @return 0 on success.
  * @return 1 on error.
  */
@@ -119,7 +123,7 @@ int datacenter_define_VM(DataCenter *dc, struct VMType *type);
  *
  * @param dc Pointer to a Data Center.
  * @param reservation Pointer to a Reservation.
- * 
+ *
  * @return 0 on success.
  * @return 1 on error.
  */
@@ -129,7 +133,7 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation);
  * Lists the current state of the Data Center.
  *
  * @param dc Pointer to a Data Center.
- * 
+ *
  * @return 0 on success.
  * @return 1 on error.
  */
@@ -140,7 +144,7 @@ int datacenter_list(DataCenter *dc);
  *
  * @param dc Pointer to a Data Center.
  * @param reservation_id ID of the reservation to execute.
- * 
+ *
  * @return 0 on success.
  * @return 1 on error.
  */
@@ -148,9 +152,21 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id);
 
 /**
  * Executes a delay command.
- * 
+ *
  * @param delay_ms Delay in ms.
  */
 void datacenter_wait(unsigned int delay_ms);
+
+/*
+ * Checks for finished VM processes without blocking.
+ * Releases the resources of each VM that has terminated.
+ */
+void datacenter_reap_finished_vms(DataCenter *dc);
+
+/*
+ * Waits for all currently running VM processes to terminate.
+ * Used when the main program is about to exit.
+ */
+void datacenter_wait_for_running_vms(DataCenter *dc);
 
 #endif // DATACENTER__H
