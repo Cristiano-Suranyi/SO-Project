@@ -21,7 +21,7 @@ int main(int argc, char **argv){
 	size_t ram;
 	size_t disk;
 	double cpu;
-	
+
 	if (parse_size_t_arg(argv[1], &servers) != 0 ||
 			parse_size_t_arg(argv[2], &ram) != 0 ||
 			parse_size_t_arg(argv[3], &disk) != 0 ||
@@ -69,6 +69,8 @@ int main(int argc, char **argv){
 		int done = 0;
 
 		while (!done) {
+
+			datacenter_reap_finished_vms(&dc);
 
 			switch (get_next_command(fd)) {
 				case CMD_DEFINE: {
@@ -122,7 +124,7 @@ int main(int argc, char **argv){
 						continue;
 					}
 
-					printf("Finished reservation execution!\n");
+					printf("Reservation execution started!\n");
 
 					break;
 				}
@@ -144,7 +146,16 @@ int main(int argc, char **argv){
 						continue;
 					}
 
-					datacenter_wait(delay);
+					unsigned int remaining = delay;
+
+					while (remaining > 0) {
+						unsigned int step = remaining < 10U ? remaining : 10U;
+
+						datacenter_wait(step);
+						datacenter_reap_finished_vms(&dc);
+
+						remaining -= step;
+					}
 					break;
 				}
 
@@ -177,12 +188,15 @@ int main(int argc, char **argv){
 				}
 			}
 		}
-	
+
 		close(fd);
 		free(confFiles[i]);
 	}
 
 	free(confFiles);
-    datacenter_destroy(&dc);
-    return 0;
+
+	datacenter_wait_for_running_vms(&dc);
+
+	datacenter_destroy(&dc);
+	return 0;
 }

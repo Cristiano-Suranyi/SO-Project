@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <errno.h>
+#include <signal.h>
 
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
 	for(size_t i = 0; i < dc->num_vm_types; i++){
@@ -280,30 +282,65 @@ void spawn_vm_child(VM *vm, Reservation *res) {
 }
 
 int spawn_all_vms(Reservation *res) {
-	for (size_t i = 0; i < res->num_vms; i++) {
-		VM *vm = res->vms[i];
+    for (size_t i = 0; i < res->num_vms; i++) {
+        VM *vm = res->vms[i];
+        pid_t pid = fork();
 
-		// TODO: Implement fork code. Set VM PID and update VM state to running.
+        if (pid == -1) {
+            int fork_error = errno;
 
-		pid_t pid = fork();
+            fprintf(stderr,
+                    "Failed to start VM %s: %s\n",
+                    vm->id,
+                    strerror(fork_error));
 
-		if(pid < 0){
-			perror("Error executing fork");
-			return 1;
-		}
-		else if(pid == 0){
-			spawn_vm_child(vm, res);
-			exit(EXIT_FAILURE);
-		}
-		else{
-			vm->pid = pid;
-			vm->state = VM_STATE_RUNNING;
-		}
+            /*
+             * A fork failure must not leave earlier VMs running
+             * while this reservation is treated as unstarted.
+             */
+            for (size_t j = 0; j < i; j++) {
+                VM *started_vm = res->vms[j];
 
+                if (started_vm->state != VM_STATE_RUNNING) {
+                    continue;
+                }
 
-	}
+                if (kill(started_vm->pid, SIGKILL) == -1 &&
+                    errno != ESRCH) {
+                    perror("Failed to stop VM process");
+                }
 
-	return 0;
+                int status;
+                pid_t waited_pid;
+
+                do {
+                    waited_pid = waitpid(started_vm->pid, &status, 0);
+                } while (waited_pid == -1 && errno == EINTR);
+
+                if (waited_pid == started_vm->pid ||
+                    (waited_pid == -1 && errno == ECHILD)) {
+                    started_vm->pid = 0;
+                    started_vm->state = VM_STATE_RESERVED;
+                } else {
+                    fprintf(stderr,
+                            "Could not confirm termination of VM %s.\n",
+                            started_vm->id);
+                }
+            }
+
+            return 1;
+        }
+
+        if (pid == 0) {
+            spawn_vm_child(vm, res);
+            _exit(EXIT_FAILURE);
+        }
+
+        vm->pid = pid;
+        vm->state = VM_STATE_RUNNING;
+    }
+
+    return 0;
 }
 
 void wait_for_all_vms(Reservation *res) {
