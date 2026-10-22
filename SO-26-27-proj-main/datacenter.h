@@ -43,10 +43,13 @@ typedef struct Server {
 
 	VM *hosted_vms[MAX_HOSTED_VMS];
     size_t num_hosted_vms;
+
+    pthread_mutex_t lock;
 } Server;
 
 typedef enum {
     RES_STATE_PENDING,   // Reserved via 'R', waiting for 'A'
+    RES_STATE_STARTING,
     RES_STATE_RUNNING,   // 'A' was called
     RES_STATE_FINISHED   // All VMs in this reservation have terminated
 } ReservationState;
@@ -82,6 +85,10 @@ typedef struct DataCenter {
 
 	int configured;		            // Wheter the datacenter is configured or not.
     size_t max_threads;
+
+    pthread_rwlock_t vm_types_lock;
+    pthread_mutex_t reservations_lock;
+    pthread_mutex_t reaper_lock;
 } DataCenter;
 
 /**
@@ -89,7 +96,7 @@ typedef struct DataCenter {
  *
  * @param dc DataCenter being initialized.
  */
-void datacenter_init(DataCenter *dc);
+int datacenter_init(DataCenter *dc);
 
 /**
  * Destroys a Data Center.

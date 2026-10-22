@@ -20,13 +20,13 @@ VMType *VMType_exists(DataCenter *dc, const char* type_id){
 
 /**
  * Checks if a reservation with the given id already exists in the Data Center.
- * 
+ *
  * @param dc Pointer to Data Center.
  * @param reservation_id Id of the reservation being checked.
- * 
+ *
  * @return 1 if the reservation exists.
  * @return 0 if the reservation does not exist.
- */	
+ */
 static int reservation_exists(DataCenter *dc, const char* reservation_id){
 	for(size_t i = 0; i < dc->num_reservations; i++){
 		if(strncmp(reservation_id, dc->reservations[i].id, MAX_STRING_SIZE) == 0){
@@ -42,15 +42,22 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 		return 1;
 	}
 
-	Resources available[dc->num_servers];
-	size_t hosted_count[dc->num_servers];
-	size_t vms_count = 0;
+    Resources available[dc->num_servers];
+    size_t hosted_count[dc->num_servers];
+    size_t vms_count = 0;
 
-	/* Copy current server resources and hosted_vms so we can simulate the allocation. */
-	for (size_t i = 0; i < dc->num_servers; i++) {
-		available[i] = dc->servers[i].available;
-		hosted_count[i] = dc->servers[i].num_hosted_vms;
-	}
+    /* Copy resources only from the servers used by this reservation. */
+    for (size_t i = 0; i < reservation->items_count; i++) {
+        size_t id = reservation->items[i].server_id;
+
+        if (id == 0 || id > dc->num_servers) {
+            fprintf(stderr, "Invalid server in reservation.\n");
+            return 1;
+        }
+
+        available[id - 1] = dc->servers[id - 1].available;
+        hosted_count[id - 1] = dc->servers[id - 1].num_hosted_vms;
+    }
 
 	for (size_t i = 0; i < reservation->items_count; i++) {
 		ReservationItem *item = &reservation->items[i];
@@ -77,7 +84,7 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 				fprintf(stderr, "Reached max of VMS for a reservation.\n");
 				return 1;
 			}
-			
+
 			if (hosted_count[item->server_id - 1] >= MAX_HOSTED_VMS) {
         fprintf(stderr,
                 "Server \"%zu\" reached the maximum number of hosted VMs.\n",
@@ -104,7 +111,7 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 
 /**
  * Rolls back the changes made by a reservation operation.
- * 
+ *
  * @param reservation Pointer to the reservation being rolled back.
  * @param initial_vms Number of VMs that existed before the operation.
  */
@@ -263,7 +270,7 @@ void spawn_vm_child(VM *vm, Reservation *res) {
 
 	char vm_dir[MAX_PATH_SIZE];
     snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST/%s/%s", res->id, vm->id);
-    
+
     if (chdir(vm_dir) == -1) {
         perror("Erro ao mudar de diretoria");
         _exit(1);
@@ -536,6 +543,7 @@ const char *vm_state_to_string(VMState state) {
 const char *res_state_to_string(ReservationState state) {
     switch (state) {
 			case RES_STATE_PENDING:  return "PENDING";
+            case RES_STATE_STARTING: return "STARTING";
 			case RES_STATE_RUNNING:  return "RUNNING";
 			case RES_STATE_FINISHED: return "FINISHED";
 			default:                 return "UNKNOWN";

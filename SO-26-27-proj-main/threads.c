@@ -41,9 +41,8 @@ void *thread_for_each_file(void *arg_queue){
 
 		int fd = open(file_path, O_RDONLY);
 
-		if(fd == -1){
-			fprintf(stderr, "Error opening conf file\n");
-			free(file_path);
+		if (fd == -1) {
+			fprintf(stderr, "Error opening conf file: %s\n", file_path);
 			continue;
 		}
 
@@ -175,36 +174,55 @@ void *thread_for_each_file(void *arg_queue){
 }
 
 
+
 int threads_pool_start_and_wait(DataCenter *dc, char **conf_files, int num_files, size_t max_threads) {
+    if (num_files <= 0) {
+        return 0;
+    }
+
+    if (max_threads == 0) {
+        return 1;
+    }
 
     size_t actual_threads = max_threads;
-    if(actual_threads > (size_t)num_files){
-		actual_threads = (size_t)num_files;
-	}
+
+    if (actual_threads > (size_t)num_files) {
+        actual_threads = (size_t)num_files;
+    }
 
     WorkQueue queue;
     work_queue_init(&queue, dc, conf_files, num_files);
 
-    pthread_t *threads = malloc(max_threads * sizeof(pthread_t));
+    pthread_t *threads = malloc(actual_threads * sizeof(pthread_t));
+
     if (threads == NULL) {
-        fprintf(stderr, "Failed to allocate memory for worker threads.\n");
+        fprintf(stderr, "Failed to allocate worker threads.\n");
         work_queue_destroy(&queue);
         return 1;
     }
 
+    size_t created = 0;
+    int result = 0;
+
     for (size_t i = 0; i < actual_threads; i++) {
         if (pthread_create(&threads[i], NULL, thread_for_each_file, &queue) != 0) {
-            fprintf(stderr, "Error creating worker thread %zu.\n", i);
-            free(threads);
-            work_queue_destroy(&queue);
-            return 1;
+            fprintf(stderr, "Failed to create worker thread.\n");
+            result = 1;
+            break;
         }
+
+        created++;
     }
-    for (size_t i = 0; i < actual_threads; i++) {
-        pthread_join(threads[i], NULL);
+
+    for (size_t i = 0; i < created; i++) {
+        if (pthread_join(threads[i], NULL) != 0) {
+            fprintf(stderr, "Failed to join worker thread.\n");
+            result = 1;
+        }
     }
 
     free(threads);
     work_queue_destroy(&queue);
-    return 0;
+
+    return result;
 }
