@@ -276,9 +276,7 @@ void spawn_vm_child(VM *vm, Reservation *res) {
 
     // Se o código chegar aqui, o execlp falhou
     perror("Erro no exec");
-    exit(EXIT_FAILURE);
-
-	fprintf(stderr, "VM execution not implemented in base version.\n");
+    _exit(EXIT_FAILURE);
 }
 
 int spawn_all_vms(Reservation *res) {
@@ -343,11 +341,186 @@ int spawn_all_vms(Reservation *res) {
     return 0;
 }
 
-void wait_for_all_vms(Reservation *res) {
-	for (size_t i = 0; i < res->num_vms; i++) {
-		// TODO: IMPLEMENT WAITING FOR VM
+/*
+ * Finds the VM associated with a process ID.
+ * The corresponding reservation is returned through reservation_out.
+ */
+static VM *find_vm_by_pid(DataCenter *dc, pid_t pid,Reservation **reservation_out) {
+    *reservation_out = NULL;
 
-		res->vms[i]->state = VM_STATE_TERMINATED;
+    for (size_t i = 0; i < dc->num_reservations; i++) {
+        Reservation *reservation = &dc->reservations[i];
+
+        for (size_t j = 0; j < reservation->num_vms; j++) {
+            VM *vm = reservation->vms[j];
+
+            if (vm->pid == pid && vm->state == VM_STATE_RUNNING) {
+                *reservation_out = reservation;
+                return vm;
+            }
+        }
+    }
+
+    return NULL;
+}
+
+/*
+ * Removes a VM from the list of VMs hosted by its server and
+ * returns its resources to that server.
+ */
+static void release_vm_resources(VM *vm) {
+    Server *server = vm->server;
+    size_t index = server->num_hosted_vms;
+
+    for (size_t i = 0; i < server->num_hosted_vms; i++) {
+        if (server->hosted_vms[i] == vm) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index == server->num_hosted_vms) {
+        fprintf(stderr, "VM %s was not found on its server.\n", vm->id);
+        return;
+    }
+
+    resources_add(&server->available, vm->type->required);
+
+    if (index + 1 < server->num_hosted_vms) {
+        memmove(
+            &server->hosted_vms[index],
+            &server->hosted_vms[index + 1],
+            (server->num_hosted_vms - index - 1) * sizeof(VM *)
+        );
+    }
+
+    server->num_hosted_vms--;
+    server->hosted_vms[server->num_hosted_vms] = NULL;
+}
+
+/*
+ * Removes a VM from its reservation's VM list.
+ */
+static void remove_vm_from_reservation(Reservation *reservation, VM *vm) {
+    size_t index = reservation->num_vms;
+
+    for (size_t i = 0; i < reservation->num_vms; i++) {
+        if (reservation->vms[i] == vm) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index == reservation->num_vms) {
+        fprintf(
+            stderr,
+            "VM %s was not found in its reservation.\n",
+            vm->id
+        );
+        return;
+    }
+
+    if (index + 1 < reservation->num_vms) {
+        memmove(
+            &reservation->vms[index],
+            &reservation->vms[index + 1],
+            (reservation->num_vms - index - 1) * sizeof(VM *)
+        );
+    }
+
+    reservation->num_vms--;
+    reservation->vms[reservation->num_vms] = NULL;
+}
+
+/*
+ * Removes a reservation from the Data Center's reservation array.
+ * Call this only after all its VMs have been removed.
+ */
+static void remove_finished_reservation(
+    DataCenter *dc,
+    Reservation *reservation
+) {
+    size_t index = dc->num_reservations;
+
+    for (size_t i = 0; i < dc->num_reservations; i++) {
+        if (&dc->reservations[i] == reservation) {
+            index = i;
+            break;
+        }
+    }
+
+    if (index == dc->num_reservations) {
+        return;
+    }
+
+    if (index + 1 < dc->num_reservations) {
+        memmove(
+            &dc->reservations[index],
+            &dc->reservations[index + 1],
+            (dc->num_reservations - index - 1) * sizeof(Reservation)
+        );
+    }
+
+    dc->num_reservations--;
+    memset(&dc->reservations[dc->num_reservations], 0, sizeof(Reservation));
+}
+
+/*
+ * Updates the Data Center after a child process has been reaped.
+ */
+void handle_finished_vm(DataCenter *dc, pid_t pid, int status) {
+    Reservation *reservation = NULL;
+    VM *vm = find_vm_by_pid(dc, pid, &reservation);
+
+    if (vm == NULL) {
+        fprintf(stderr, "Finished process with unknown VM PID %ld.\n",
+                (long)pid);
+        return;
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "VM %s exited with status %d.\n",
+                vm->id, WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+        fprintf(stderr, "VM %s was terminated by signal %d.\n",
+                vm->id, WTERMSIG(status));
+    }
+
+    vm->state = VM_STATE_TERMINATED;
+
+    release_vm_resources(vm);
+    remove_vm_from_reservation(reservation, vm);
+    free(vm);
+
+    if (reservation->num_vms == 0) {
+        remove_finished_reservation(dc, reservation);
+    }
+}
+
+
+void wait_for_all_vms(DataCenter *dc,Reservation *res) {
+
+	pid_t pids[MAX_RESERVATION_VMS];
+    size_t count = 0;
+
+    for (size_t i = 0; i < res->num_vms; i++) {
+		// TODO: IMPLEMENT WAITING FOR VM
+        if (res->vms[i]->state == VM_STATE_RUNNING) {
+            pids[count++] = res->vms[i]->pid;
+        }
+    }
+
+	for (size_t i = 0; i < count; i++) {
+        int status;
+        pid_t waited;
+
+        do {
+            waited = waitpid(pids[i], &status, 0);
+        } while (waited == -1 && errno == EINTR);
+
+        if (waited == pids[i]) {
+            handle_finished_vm(dc, waited, status);
+        }
 	}
 }
 

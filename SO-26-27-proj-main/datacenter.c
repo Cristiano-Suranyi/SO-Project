@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <limits.h>
 
 void datacenter_init(DataCenter *dc) {
   dc->servers = NULL;
@@ -72,10 +73,14 @@ int datacenter_define_VM(DataCenter *dc, VMType *type){
     return 1;
   }
 
-  if (!file_exists(type->exec_path)) {
-    fprintf(stderr, "Invalid executable path.\n");
-    return 1;
-  }
+  char abs_exec_path[PATH_MAX];
+    if (absolute_path(type->exec_path, abs_exec_path, sizeof(abs_exec_path)) != 0) {
+        fprintf(stderr, "Invalid executable path (cannot resolve absolute path).\n");
+        return 1;
+    }
+    // Substitui o caminho relativo lido pelo caminho absoluto no tipo de VM
+    strncpy(type->exec_path, abs_exec_path, MAX_PATH_SIZE - 1);
+    type->exec_path[MAX_PATH_SIZE - 1] = '\0';
 
   if (!path_exists(type->input_folder)) {
     fprintf(stderr, "Invalid input folder.\n");
@@ -137,165 +142,6 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
   return 0;
 }
 
-/*
- * Finds the VM associated with a process ID.
- * The corresponding reservation is returned through reservation_out.
- */
-static VM *find_vm_by_pid(
-    DataCenter *dc,
-    pid_t pid,
-    Reservation **reservation_out
-) {
-    *reservation_out = NULL;
-
-    for (size_t i = 0; i < dc->num_reservations; i++) {
-        Reservation *reservation = &dc->reservations[i];
-
-        for (size_t j = 0; j < reservation->num_vms; j++) {
-            VM *vm = reservation->vms[j];
-
-            if (vm->pid == pid && vm->state == VM_STATE_RUNNING) {
-                *reservation_out = reservation;
-                return vm;
-            }
-        }
-    }
-
-    return NULL;
-}
-
-/*
- * Removes a VM from the list of VMs hosted by its server and
- * returns its resources to that server.
- */
-static void release_vm_resources(VM *vm) {
-    Server *server = vm->server;
-    size_t index = server->num_hosted_vms;
-
-    for (size_t i = 0; i < server->num_hosted_vms; i++) {
-        if (server->hosted_vms[i] == vm) {
-            index = i;
-            break;
-        }
-    }
-
-    if (index == server->num_hosted_vms) {
-        fprintf(stderr, "VM %s was not found on its server.\n", vm->id);
-        return;
-    }
-
-    resources_add(&server->available, vm->type->required);
-
-    if (index + 1 < server->num_hosted_vms) {
-        memmove(
-            &server->hosted_vms[index],
-            &server->hosted_vms[index + 1],
-            (server->num_hosted_vms - index - 1) * sizeof(VM *)
-        );
-    }
-
-    server->num_hosted_vms--;
-    server->hosted_vms[server->num_hosted_vms] = NULL;
-}
-
-/*
- * Removes a VM from its reservation's VM list.
- */
-static void remove_vm_from_reservation(Reservation *reservation, VM *vm) {
-    size_t index = reservation->num_vms;
-
-    for (size_t i = 0; i < reservation->num_vms; i++) {
-        if (reservation->vms[i] == vm) {
-            index = i;
-            break;
-        }
-    }
-
-    if (index == reservation->num_vms) {
-        fprintf(
-            stderr,
-            "VM %s was not found in its reservation.\n",
-            vm->id
-        );
-        return;
-    }
-
-    if (index + 1 < reservation->num_vms) {
-        memmove(
-            &reservation->vms[index],
-            &reservation->vms[index + 1],
-            (reservation->num_vms - index - 1) * sizeof(VM *)
-        );
-    }
-
-    reservation->num_vms--;
-    reservation->vms[reservation->num_vms] = NULL;
-}
-
-/*
- * Removes a reservation from the Data Center's reservation array.
- * Call this only after all its VMs have been removed.
- */
-static void remove_finished_reservation(
-    DataCenter *dc,
-    Reservation *reservation
-) {
-    size_t index = dc->num_reservations;
-
-    for (size_t i = 0; i < dc->num_reservations; i++) {
-        if (&dc->reservations[i] == reservation) {
-            index = i;
-            break;
-        }
-    }
-
-    if (index == dc->num_reservations) {
-        return;
-    }
-
-    if (index + 1 < dc->num_reservations) {
-        memmove(
-            &dc->reservations[index],
-            &dc->reservations[index + 1],
-            (dc->num_reservations - index - 1) * sizeof(Reservation)
-        );
-    }
-
-    dc->num_reservations--;
-    memset(&dc->reservations[dc->num_reservations], 0, sizeof(Reservation));
-}
-
-/*
- * Updates the Data Center after a child process has been reaped.
- */
-static void handle_finished_vm(DataCenter *dc, pid_t pid, int status) {
-    Reservation *reservation = NULL;
-    VM *vm = find_vm_by_pid(dc, pid, &reservation);
-
-    if (vm == NULL) {
-        fprintf(stderr, "Finished process with unknown VM PID %ld.\n",
-                (long)pid);
-        return;
-    }
-
-    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-        fprintf(stderr, "VM %s exited with status %d.\n",
-                vm->id, WEXITSTATUS(status));
-    } else if (WIFSIGNALED(status)) {
-        fprintf(stderr, "VM %s was terminated by signal %d.\n",
-                vm->id, WTERMSIG(status));
-    }
-
-    vm->state = VM_STATE_TERMINATED;
-
-    release_vm_resources(vm);
-    remove_vm_from_reservation(reservation, vm);
-    free(vm);
-
-    if (reservation->num_vms == 0) {
-        remove_finished_reservation(dc, reservation);
-    }
-}
 
 /*
  * Reaps all child processes that have already terminated.
@@ -321,44 +167,14 @@ void datacenter_reap_finished_vms(DataCenter *dc) {
     }
 }
 
-/*
- * Returns 1 if at least one VM is still recorded as running.
- */
-static int has_running_vms(const DataCenter *dc) {
-    for (size_t i = 0; i < dc->num_reservations; i++) {
-        const Reservation *reservation = &dc->reservations[i];
-
-        for (size_t j = 0; j < reservation->num_vms; j++) {
-            const VM *vm = reservation->vms[j];
-
-            if (vm->state == VM_STATE_RUNNING) {
-                return 1;
-            }
-        }
-    }
-
-    return 0;
-}
 
 /*
  * Waits for running VM processes before the main program exits.
  */
 void datacenter_wait_for_running_vms(DataCenter *dc) {
-    while (has_running_vms(dc)) {
-        int status;
-        pid_t pid = waitpid(-1, &status, 0);
-
-        if (pid > 0) {
-            handle_finished_vm(dc, pid, status);
-        } else if (pid == -1 && errno == EINTR) {
-            continue;
-        } else if (pid == -1 && errno == ECHILD) {
-            fprintf(stderr,
-                  "No child processes remain, but running VMs are recorded.\n");
-            return;
-        } else {
-            perror("waitpid");
-            return;
+    for (size_t i = dc->num_reservations; i-- > 0; ) {
+        if (dc->reservations[i].state == RES_STATE_RUNNING) {
+            wait_for_all_vms(dc, &dc->reservations[i]);
         }
     }
 }

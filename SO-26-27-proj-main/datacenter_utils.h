@@ -97,7 +97,7 @@ int spawn_all_vms(Reservation *res);
  *
  * @param res Pointer to the Reservation whose VMs should be waited on.
  */
-void wait_for_all_vms(Reservation *res);
+void wait_for_all_vms(DataCenter *dc,Reservation *res);
 
 /**
  * Converts a VM state to a human-readable string. Used by datacenter_list().
@@ -117,5 +117,13 @@ const char *vm_state_to_string(VMState state);
  * @return Static, human-readable string describing the state.
  */
 const char *res_state_to_string(ReservationState state);
+
+/**
+ * Updates the Data Center after a VM process has been reaped: releases its
+ * resources, removes it from its reservation and, if the reservation becomes
+ * empty, removes the reservation too.
+ */
+void handle_finished_vm(DataCenter *dc, pid_t pid, int status);
+
 
 #endif // DATACENTER_UTILS__H

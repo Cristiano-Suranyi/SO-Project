@@ -8,6 +8,7 @@
 #include "constants.h"
 #include "filesystem.h"
 #include <sys/resource.h>
+#include <pthread.h>
 
 typedef struct VMType{
   char id[MAX_STRING_SIZE];             // Id of VM type. eg: "V1"
@@ -80,6 +81,7 @@ typedef struct DataCenter {
     size_t num_reservations;
 
 	int configured;		            // Wheter the datacenter is configured or not.
+    size_t max_threads;
 } DataCenter;
 
 /**
