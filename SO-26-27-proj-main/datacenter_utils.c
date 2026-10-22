@@ -277,7 +277,13 @@ void spawn_vm_child(VM *vm, Reservation *res) {
     }
 
 	char cpulimit_str[16];
-    snprintf(cpulimit_str, sizeof(cpulimit_str), "%.0f", vm->type->cpulimit);
+    double cpu_limit = vm->type->cpulimit;
+
+    if (cpu_limit < 1.0) {
+        cpu_limit = 1.0;
+    }
+
+    snprintf(cpulimit_str, sizeof(cpulimit_str), "%.0f", cpu_limit);
 
     execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpulimit_str, "--", vm->type->exec_path, NULL);
 

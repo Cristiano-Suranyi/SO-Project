@@ -111,13 +111,14 @@ int datacenter_define_VM(DataCenter *dc, VMType *type){
   }
 
   char abs_exec_path[PATH_MAX];
-    if (absolute_path(type->exec_path, abs_exec_path, sizeof(abs_exec_path)) != 0) {
-        fprintf(stderr, "Invalid executable path (cannot resolve absolute path).\n");
-        return 1;
-    }
-    // Substitui o caminho relativo lido pelo caminho absoluto no tipo de VM
-    strncpy(type->exec_path, abs_exec_path, MAX_PATH_SIZE - 1);
-    type->exec_path[MAX_PATH_SIZE - 1] = '\0';
+
+  if (absolute_path(type->exec_path, abs_exec_path, sizeof(abs_exec_path)) != 0 ||
+      strlen(abs_exec_path) >= sizeof(type->exec_path)) {
+      fprintf(stderr, "Invalid executable path.\n");
+      return 1;
+  }
+
+  strcpy(type->exec_path, abs_exec_path);
 
   if (!path_exists(type->input_folder)) {
     fprintf(stderr, "Invalid input folder.\n");

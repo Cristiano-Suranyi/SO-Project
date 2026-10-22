@@ -12,7 +12,7 @@ int resources_cpu_is_integer(double cpu){
 int resources_can_fit(Resources available, Resources required) {
   return available.ram >= required.ram &&
          available.disk >= required.disk &&
-         available.cpu >= required.cpu;
+         available.cpu + CPU_EPSILON >= required.cpu;
 }
 
 void resources_add(Resources *dst, Resources src) {

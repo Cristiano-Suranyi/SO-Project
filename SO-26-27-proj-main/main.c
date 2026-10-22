@@ -73,9 +73,11 @@ int main(int argc, char **argv){
 
     dc.max_threads = max_threads;
 
-    if (num_files > 0) {
-        threads_pool_start_and_wait(&dc, conf_files, num_files, max_threads);
-    }
+    int result = 0;
+
+	if (num_files > 0) {
+		result = threads_pool_start_and_wait(&dc, conf_files, num_files, max_threads);
+	}
 
     for (int i = 0; i < num_files; i++) {
         free(conf_files[i]);
@@ -85,5 +87,5 @@ int main(int argc, char **argv){
     datacenter_wait_for_running_vms(&dc);
     datacenter_destroy(&dc);
 
-    return 0;
+    return result;
 }
