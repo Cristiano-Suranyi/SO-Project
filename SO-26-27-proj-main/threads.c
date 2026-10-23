@@ -104,7 +104,7 @@ void *thread_for_each_file(void *arg_queue){
 						continue;
 					}
 
-					printf("Reservation execution started!\n");
+					printf("Finished reservation execution!\n");
 
 					break;
 				}

@@ -185,7 +185,7 @@ static int copy_file(const char *source, const char *destination, mode_t mode) {
         return 1;
     }
 
-    mode_t safe_mode = mode & 0777;
+    mode_t safe_mode = (mode & 0777) | S_IRUSR | S_IWUSR;
     int destination_fd = open(destination, O_WRONLY | O_CREAT | O_TRUNC, safe_mode);
 
     if (destination_fd == -1) {
@@ -285,7 +285,7 @@ static int copy_directory(const char *source_dir, const char *dest_dir) {
         int is_regular_file = S_ISREG(st.st_mode);
 
         if (is_directory) {
-            mode_t dir_mode = st.st_mode & 0777;
+            mode_t dir_mode = (st.st_mode & 0777) | S_IRWXU;
             int mkdir_status = mkdir(destination_path, dir_mode);
 
             if (mkdir_status != 0 && errno != EEXIST) {

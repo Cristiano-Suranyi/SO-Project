@@ -13,50 +13,50 @@
 
 
 int datacenter_init(DataCenter *dc) {
-    dc->servers = NULL;
-    dc->num_servers = 0;
-    dc->num_vm_types = 0;
-    dc->num_reservations = 0;
-    dc->configured = 0;
-    dc->max_threads = 1;
+  dc->servers = NULL;
+  dc->num_servers = 0;
+  dc->num_vm_types = 0;
+  dc->num_reservations = 0;
+  dc->configured = 0;
+  dc->max_threads = 1;
 
-    if (pthread_rwlock_init(&dc->vm_types_lock, NULL) != 0) {
-        fprintf(stderr, "Failed to initialize VM types lock.\n");
-        return 1;
-    }
+  if (pthread_rwlock_init(&dc->vm_types_lock, NULL) != 0) {
+    fprintf(stderr, "Failed to initialize VM types lock.\n");
+    return 1;
+  }
 
-    if (pthread_mutex_init(&dc->reservations_lock, NULL) != 0) {
-        fprintf(stderr, "Failed to initialize reservations lock.\n");
-        pthread_rwlock_destroy(&dc->vm_types_lock);
-        return 1;
-    }
+  if (pthread_mutex_init(&dc->reservations_lock, NULL) != 0) {
+    fprintf(stderr, "Failed to initialize reservations lock.\n");
+    pthread_rwlock_destroy(&dc->vm_types_lock);
+    return 1;
+  }
 
-    if (pthread_mutex_init(&dc->reaper_lock, NULL) != 0) {
-        fprintf(stderr, "Failed to initialize reaper lock.\n");
-        pthread_mutex_destroy(&dc->reservations_lock);
-        pthread_rwlock_destroy(&dc->vm_types_lock);
-        return 1;
-    }
+  if (pthread_mutex_init(&dc->reaper_lock, NULL) != 0) {
+    fprintf(stderr, "Failed to initialize reaper lock.\n");
+    pthread_mutex_destroy(&dc->reservations_lock);
+    pthread_rwlock_destroy(&dc->vm_types_lock);
+    return 1;
+  }
 
-    return 0;
+  return 0;
 }
 
 void datacenter_destroy(DataCenter *dc) {
-    for (size_t i = 0; i < dc->num_servers; i++) {
-        Server *server = &dc->servers[i];
+  for (size_t i = 0; i < dc->num_servers; i++) {
+    Server *server = &dc->servers[i];
 
-        for (size_t j = 0; j < server->num_hosted_vms; j++) {
-            free(server->hosted_vms[j]);
-        }
-
-        pthread_mutex_destroy(&server->lock);
+    for (size_t j = 0; j < server->num_hosted_vms; j++) {
+      free(server->hosted_vms[j]);
     }
 
-    free(dc->servers);
+    pthread_mutex_destroy(&server->lock);
+  }
 
-    pthread_mutex_destroy(&dc->reaper_lock);
-    pthread_mutex_destroy(&dc->reservations_lock);
-    pthread_rwlock_destroy(&dc->vm_types_lock);
+  free(dc->servers);
+
+  pthread_mutex_destroy(&dc->reaper_lock);
+  pthread_mutex_destroy(&dc->reservations_lock);
+  pthread_rwlock_destroy(&dc->vm_types_lock);
 }
 
 int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources){
@@ -89,7 +89,7 @@ int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resource
         fprintf(stderr, "Failed to initialize server lock.\n");
 
         for (size_t j = 0; j < i; j++) {
-            pthread_mutex_destroy(&dc->servers[j].lock);
+          pthread_mutex_destroy(&dc->servers[j].lock);
         }
 
         free(dc->servers);
@@ -178,12 +178,12 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
 
     /* Check server IDs before locking anything. */
     for (size_t i = 0; i < reservation->items_count; i++) {
-        size_t id = reservation->items[i].server_id;
+      size_t id = reservation->items[i].server_id;
 
-        if (id == 0 || id > dc->num_servers) {
-            fprintf(stderr, "Invalid server in reservation.\n");
-            return 1;
-        }
+      if (id == 0 || id > dc->num_servers) {
+        fprintf(stderr, "Invalid server in reservation.\n");
+        return 1;
+      }
     }
 
     /* VM types cannot be changed while reserving. */
@@ -191,12 +191,12 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
 
     /* Lock the required servers in increasing ID order. */
     for (size_t i = 0; i < dc->num_servers; i++) {
-        for (size_t j = 0; j < reservation->items_count; j++) {
-            if (reservation->items[j].server_id == i + 1) {
-                pthread_mutex_lock(&dc->servers[i].lock);
-                break;
-            }
+      for (size_t j = 0; j < reservation->items_count; j++) {
+        if (reservation->items[j].server_id == i + 1) {
+          pthread_mutex_lock(&dc->servers[i].lock);
+          break;
         }
+      }
     }
 
     /* Protect reservation IDs and the reservation table. */
@@ -206,26 +206,26 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
     int result = 1;
 
     if (reservation_validate(dc, reservation) == 0) {
-        if (dc->num_reservations >= MAX_RESERVATIONS) {
-            fprintf(stderr, "Max number of reservations reached\n");
-        }
-        else if (reservation_commit(dc, reservation) == 0) {
-            dc->reservations[dc->num_reservations] = *reservation;
-            dc->num_reservations++;
-            result = 0;
-        }
+      if (dc->num_reservations >= MAX_RESERVATIONS) {
+        fprintf(stderr, "Max number of reservations reached\n");
+      }
+      else if (reservation_commit(dc, reservation) == 0) {
+        dc->reservations[dc->num_reservations] = *reservation;
+        dc->num_reservations++;
+        result = 0;
+      }
     }
 
     pthread_mutex_unlock(&dc->reservations_lock);
 
     /* Unlock the servers in reverse order. */
     for (size_t i = dc->num_servers; i > 0; i--) {
-        for (size_t j = 0; j < reservation->items_count; j++) {
-            if (reservation->items[j].server_id == i) {
-                pthread_mutex_unlock(&dc->servers[i - 1].lock);
-                break;
-            }
+      for (size_t j = 0; j < reservation->items_count; j++) {
+        if (reservation->items[j].server_id == i) {
+            pthread_mutex_unlock(&dc->servers[i - 1].lock);
+            break;
         }
+      }
     }
 
     pthread_rwlock_unlock(&dc->vm_types_lock);
@@ -428,8 +428,8 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
       break;
     }
 
-    if (copy_directory_contents(
-        vm->type->input_folder, destination) != 0) {
+    if (copy_directory_contents(vm->type->input_folder, destination) != 0) {
+      fprintf(stderr, "Failed to copy %s to %s.\n", vm->type->input_folder, destination);
       prepared = 0;
       break;
     }
