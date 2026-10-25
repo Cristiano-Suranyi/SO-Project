@@ -291,6 +291,43 @@ void spawn_vm_child(VM *vm, Reservation *res) {
     _exit(EXIT_FAILURE);
 }
 
+// Stop both cpulimit and the workload processes in each VM's process group.
+static void stop_started_vms(Reservation *res, size_t count) {
+    for (size_t j = 0; j < count; j++) {
+        VM *started_vm = res->vms[j];
+
+        if (started_vm->state != VM_STATE_RUNNING) {
+            continue;
+        }
+
+        if (kill(-started_vm->pid, SIGKILL) == -1) {
+            if (errno != ESRCH) {
+                perror("Failed to stop VM process group");
+            }
+
+            // The child may have failed before creating its process group.
+            if (kill(started_vm->pid, SIGKILL) == -1 && errno != ESRCH) {
+                perror("Failed to stop VM process");
+            }
+        }
+
+        int status;
+        pid_t waited_pid;
+
+        do {
+            waited_pid = waitpid(started_vm->pid, &status, 0);
+        } while (waited_pid == -1 && errno == EINTR);
+
+        if (waited_pid == started_vm->pid ||
+            (waited_pid == -1 && errno == ECHILD)) {
+            started_vm->pid = 0;
+            started_vm->state = VM_STATE_RESERVED;
+        } else {
+            fprintf(stderr, "Could not confirm termination of VM %s.\n", started_vm->id);
+        }
+    }
+}
+
 int spawn_all_vms(Reservation *res) {
     for (size_t i = 0; i < res->num_vms; i++) {
         VM *vm = res->vms[i];
@@ -301,47 +338,28 @@ int spawn_all_vms(Reservation *res) {
 
             fprintf(stderr, "Failed to start VM %s: %s\n", vm->id, strerror(fork_error));
 
-            
-            // A fork failure must not leave earlier VMs running
-            // while this reservation is treated as unstarted.
-
-            for (size_t j = 0; j < i; j++) {
-                VM *started_vm = res->vms[j];
-
-                if (started_vm->state != VM_STATE_RUNNING) {
-                    continue;
-                }
-
-                if (kill(started_vm->pid, SIGKILL) == -1 && errno != ESRCH) {
-                    perror("Failed to stop VM process");
-                }
-
-                int status;
-                pid_t waited_pid;
-
-                do {
-                    waited_pid = waitpid(started_vm->pid, &status, 0);
-                } while (waited_pid == -1 && errno == EINTR);
-
-                if (waited_pid == started_vm->pid ||
-                    (waited_pid == -1 && errno == ECHILD)) {
-                    started_vm->pid = 0;
-                    started_vm->state = VM_STATE_RESERVED;
-                } else {
-                    fprintf(stderr, "Could not confirm termination of VM %s.\n", started_vm->id);
-                }
-            }
-
+            stop_started_vms(res, i);
             return 1;
         }
 
         if (pid == 0) {
+            if (setpgid(0, 0) == -1) {
+                _exit(EXIT_FAILURE);
+            }
             spawn_vm_child(vm, res);
             _exit(EXIT_FAILURE);
         }
 
         vm->pid = pid;
         vm->state = VM_STATE_RUNNING;
+
+        // Establish the group before another fork can fail. The child also
+        // calls setpgid so the workload inherits it regardless of scheduling.
+        if (setpgid(pid, pid) == -1 && errno != EACCES && errno != ESRCH) {
+            perror("Failed to create VM process group");
+            stop_started_vms(res, i + 1);
+            return 1;
+        }
     }
 
     return 0;
