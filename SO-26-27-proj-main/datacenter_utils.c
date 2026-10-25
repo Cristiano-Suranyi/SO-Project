@@ -314,8 +314,14 @@ static void spawn_vm_child(const VM *vm, const char *vm_dir,
     }
 
     char *const args[] = {
-        (char *)"cpulimit", (char *)"-l", (char *)limit_str,
-        vm->type->exec_path, NULL
+        (char *)"cpulimit",
+        (char *)"-q",
+        (char *)"-f",
+        (char *)"-l",
+        (char *)limit_str,
+        (char *)"--",
+        vm->type->exec_path,
+        NULL
     };
     extern char **environ;
     execve(cpulimit_path, args, environ);
