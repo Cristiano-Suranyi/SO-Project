@@ -74,6 +74,7 @@ int main(int argc, char **argv){
         return 1;
     }
 
+    dc.local_cores = local_cores;
     dc.max_threads = max_threads;
 
     int result = 0;
