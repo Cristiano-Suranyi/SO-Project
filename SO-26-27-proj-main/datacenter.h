@@ -84,6 +84,7 @@ typedef struct DataCenter {
     size_t num_reservations;
 
 	int configured;		            // Wheter the datacenter is configured or not.
+    size_t local_cores;
     size_t max_threads;
 
     pthread_rwlock_t vm_types_lock;

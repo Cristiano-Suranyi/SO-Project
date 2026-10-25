@@ -13,6 +13,8 @@
 
 
 int datacenter_init(DataCenter *dc) {
+  dc->local_cores = 0;
+  dc->max_threads = 1;
   dc->servers = NULL;
   dc->num_servers = 0;
   dc->num_vm_types = 0;
@@ -143,9 +145,7 @@ int datacenter_define_VM(DataCenter *dc, VMType *type){
     return 1;
   }
 
-  type->cpulimit =
-      (type->required.cpu / total_cpus) * 100.0;
-
+  type->cpulimit = 100.0 * type->required.cpu * (double)dc->local_cores / total_cpus;
 
   pthread_rwlock_wrlock(&dc->vm_types_lock);
 
@@ -339,7 +339,7 @@ static int prepare_vm_directory(
     char *destination,
     size_t destination_size
 ) {
-    if (ensure_directory_exists("/tmp/CloudIST") != 0) {
+    if (ensure_directory_exists(CLOUDIST_TMP_BASE) != 0) {
         return 1;
     }
 
@@ -348,7 +348,7 @@ static int prepare_vm_directory(
     int length = snprintf(
         reservation_dir,
         sizeof(reservation_dir),
-        "/tmp/CloudIST/%s",
+        CLOUDIST_TMP_BASE "/%s",
         reservation->id
     );
 

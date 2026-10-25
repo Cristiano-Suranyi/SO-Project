@@ -268,7 +268,7 @@ void spawn_vm_child(VM *vm, Reservation *res) {
     }
 
 	char vm_dir[MAX_PATH_SIZE];
-    snprintf(vm_dir, sizeof(vm_dir), "/tmp/CloudIST/%s/%s", res->id, vm->id);
+    snprintf(vm_dir, sizeof(vm_dir), CLOUDIST_TMP_BASE "/%s/%s", res->id, vm->id);
 
     if (chdir(vm_dir) == -1) {
         perror("Erro ao mudar de diretoria");

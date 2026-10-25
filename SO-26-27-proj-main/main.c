@@ -20,8 +20,8 @@ int main(int argc, char **argv){
         return 1;
     }
 
-    if (argc != 7) {
-		fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpu> <input_dir> <max_threads>\n", argv[0]);
+    if (argc != 8) {
+        fprintf(stderr, "Usage: %s <servers> <ram> <disk> <cpu> <local_cores> <input_dir> <max_threads>\n", argv[0]);
 		datacenter_destroy(&dc);
 		return 1;
 	}
@@ -30,15 +30,18 @@ int main(int argc, char **argv){
     size_t ram;
     size_t disk;
     double cpu;
+    size_t local_cores;
     size_t max_threads;
-	char *input_dir = argv[5];
+    char *input_dir = argv[6];
 
     if (parse_size_t_arg(argv[1], &servers) != 0 ||
 		parse_size_t_arg(argv[2], &ram) != 0 ||
 		parse_size_t_arg(argv[3], &disk) != 0 ||
 		parse_double_arg(argv[4], &cpu) != 0 ||
-		parse_size_t_arg(argv[6], &max_threads) != 0 ||
-		max_threads == 0) {
+		parse_size_t_arg(argv[5], &local_cores) != 0 ||
+        local_cores == 0 ||
+        parse_size_t_arg(argv[7], &max_threads) != 0 ||
+        max_threads == 0) {
 		fprintf(stderr, "Invalid command line arguments.\n");
 		datacenter_destroy(&dc);
 		return 1;

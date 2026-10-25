@@ -334,6 +334,3 @@ int copy_directory_contents(const char *source_dir, const char *dest_dir) {
 
   return copy_directory(source_dir, dest_dir);
 }
-
-
-
