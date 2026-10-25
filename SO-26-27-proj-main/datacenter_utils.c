@@ -299,10 +299,7 @@ int spawn_all_vms(Reservation *res) {
         if (pid == -1) {
             int fork_error = errno;
 
-            fprintf(stderr,
-                    "Failed to start VM %s: %s\n",
-                    vm->id,
-                    strerror(fork_error));
+            fprintf(stderr, "Failed to start VM %s: %s\n", vm->id, strerror(fork_error));
 
             
             // A fork failure must not leave earlier VMs running
@@ -421,11 +418,7 @@ static void remove_vm_from_reservation(Reservation *reservation, VM *vm) {
     }
 
     if (index == reservation->num_vms) {
-        fprintf(
-            stderr,
-            "VM %s was not found in its reservation.\n",
-            vm->id
-        );
+        fprintf(stderr, "VM %s was not found in its reservation.\n", vm->id);
         return;
     }
 

@@ -325,10 +325,7 @@ static int ensure_directory_exists(const char *path) {
       return 0;
     }
 
-    fprintf(stderr,
-            "Cannot create directory '%s': %s\n",
-            path,
-            strerror(saved_errno));
+    fprintf(stderr, "Cannot create directory '%s': %s\n", path, strerror(saved_errno));
 
     return 1;
 }
@@ -390,7 +387,6 @@ static Reservation *find_reservation(DataCenter *dc, const char *id) {
     return NULL;
 }
 
-
 int datacenter_execute(DataCenter *dc, const char *reservation_id) {
   if (!dc->configured) {
     fprintf(stderr, "Data Center needs to be configured!\n");
@@ -422,8 +418,7 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
     VM *vm = copy.vms[i];
     char destination[MAX_PATH_SIZE];
 
-    if (prepare_vm_directory(
-        &copy, vm, destination, sizeof(destination)) != 0) {
+    if (prepare_vm_directory(&copy, vm, destination, sizeof(destination)) != 0) {
       prepared = 0;
       break;
     }
@@ -436,7 +431,7 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
   }
 
   if (!prepared) {
-        pthread_mutex_lock(&dc->reservations_lock);
+    pthread_mutex_lock(&dc->reservations_lock);
 
     res = find_reservation(dc, reservation_id);
     if (res != NULL && res->state == RES_STATE_STARTING) {
@@ -451,7 +446,7 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
   pthread_mutex_lock(&dc->reaper_lock);
 
   for (size_t i = 0; i < dc->num_servers; i++) {
-        pthread_mutex_lock(&dc->servers[i].lock);
+    pthread_mutex_lock(&dc->servers[i].lock);
   }
 
   pthread_mutex_lock(&dc->reservations_lock);
