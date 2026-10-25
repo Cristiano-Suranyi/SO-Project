@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "datacenter_utils.h"
 
 #include <stdio.h>
@@ -8,6 +9,9 @@
 #include <sys/resource.h>
 #include <errno.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
 	for(size_t i = 0; i < dc->num_vm_types; i++){
@@ -246,118 +250,237 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 	dc->num_reservations--;
 }
 
-void spawn_vm_child(VM *vm, Reservation *res) {
-	(void)vm; // To avoid warning.
-
-	// TODO: Limit RAM, DISK and use exec with cpulimit.
-
-	struct rlimit lim;
-
-    lim.rlim_cur = vm->type->ram_bytes;
-    lim.rlim_max = vm->type->ram_bytes;
-    if (setrlimit(RLIMIT_AS, &lim) == -1) {
-        perror("setrlimit RLIMIT_AS");
-        _exit(1);
+/* Find cpulimit before fork(). In the child we must use execve(), not
+ * execlp(), because PATH resolution is not async-signal-safe after fork(). */
+static int find_cpulimit(char *result, size_t size) {
+    const char *path = getenv("PATH");
+    if (path == NULL) {
+        path = "/usr/local/bin:/usr/bin:/bin";
     }
 
-    lim.rlim_cur = vm->type->disk_bytes;
-    lim.rlim_max = vm->type->disk_bytes;
-    if (setrlimit(RLIMIT_FSIZE, &lim) == -1) {
-        perror("setrlimit RLIMIT_FSIZE");
-        _exit(1);
+    const char *start = path;
+    for (;;) {
+        const char *end = strchr(start, ':');
+        size_t len = end != NULL ? (size_t)(end - start) : strlen(start);
+        char candidate[PATH_MAX];
+        int written;
+
+        if (len == 0) {
+            written = snprintf(candidate, sizeof(candidate), "./cpulimit");
+        } else {
+            written = snprintf(candidate, sizeof(candidate), "%.*s/cpulimit", (int)len, start);
+        }
+
+        if (written > 0 && (size_t)written < sizeof(candidate) &&
+            access(candidate, X_OK) == 0 &&
+            absolute_path(candidate, result, size) == 0) {
+            return 0;
+        }
+
+        if (end == NULL) {
+            break;
+        }
+        start = end + 1;
     }
 
-	char vm_dir[MAX_PATH_SIZE];
-    snprintf(vm_dir, sizeof(vm_dir), CLOUDIST_TMP_BASE "/%s/%s", res->id, vm->id);
+    fprintf(stderr, "Could not find cpulimit in PATH.\n");
+    return 1;
+}
+
+/* These functions run after fork(). Use only async-signal-safe operations:
+ * close/read/chdir/execve/write/_exit. The parent sets rlimits with
+ * prlimit() while the child waits on a pipe, before it can exec. */
+static void child_error(int error_fd) {
+    int saved_errno = errno;
+    (void)write(error_fd, &saved_errno, sizeof(saved_errno));
+    _exit(127);
+}
+
+static void spawn_vm_child(const VM *vm, const char *vm_dir,
+                           const char *cpulimit_path, const char *limit_str,
+                           int ready_fd, int error_fd) {
+    char ready;
+    ssize_t received;
+    do {
+        received = read(ready_fd, &ready, 1);
+    } while (received == -1 && errno == EINTR);
+    if (received != 1 || ready != 'G') {
+        _exit(127);
+    }
+    (void)close(ready_fd);
 
     if (chdir(vm_dir) == -1) {
-        perror("Erro ao mudar de diretoria");
-        _exit(1);
+        child_error(error_fd);
     }
 
-	char cpulimit_str[16];
-    double cpu_limit = vm->type->cpulimit;
-
-    if (cpu_limit < 1.0) {
-        cpu_limit = 1.0;
-    }
-
-    snprintf(cpulimit_str, sizeof(cpulimit_str), "%.0f", cpu_limit);
-
-    execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpulimit_str, "--", vm->type->exec_path, NULL);
-
-    // If execution reaches here, execlp failed
-    perror("Erro no exec");
-    _exit(EXIT_FAILURE);
+    char *const args[] = {
+        (char *)"cpulimit", (char *)"-l", (char *)limit_str,
+        vm->type->exec_path, NULL
+    };
+    extern char **environ;
+    execve(cpulimit_path, args, environ);
+    child_error(error_fd);
 }
 
-// Stop both cpulimit and the workload processes in each VM's process group.
-static void stop_started_vms(Reservation *res, size_t count) {
-    for (size_t j = 0; j < count; j++) {
-        VM *started_vm = res->vms[j];
+/* Stops a process group and waits for its direct child. The child may have
+ * already exited, while the workload launched by cpulimit still exists. */
+static void stop_vm_pid(pid_t pid) {
+    if (kill(-pid, SIGKILL) == -1 && errno != ESRCH) {
+        perror("Failed to stop VM process group");
+    }
+    if (kill(pid, SIGKILL) == -1 && errno != ESRCH) {
+        perror("Failed to stop VM process");
+    }
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    if (waited == -1 && errno != ECHILD) {
+        perror("Failed to wait for stopped VM");
+    }
+}
 
-        if (started_vm->state != VM_STATE_RUNNING) {
-            continue;
-        }
+static void stop_started_vms(const pid_t *pids, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        stop_vm_pid(pids[i]);
+    }
+}
 
-        if (kill(-started_vm->pid, SIGKILL) == -1) {
-            if (errno != ESRCH) {
-                perror("Failed to stop VM process group");
-            }
+/* Two pipes synchronize the parent and child:
+ * - ready_pipe holds the child until the parent has applied its rlimits;
+ * - error_pipe uses FD_CLOEXEC to confirm whether execve succeeded.
+ * None of the shared Data Center mutexes is needed during this operation. */
+static int spawn_one_vm(const VM *vm, const char *vm_dir,
+                        const char *cpulimit_path, const char *limit_str,
+                        pid_t *result_pid) {
+    int ready_pipe[2];
+    int error_pipe[2];
+    if (pipe(ready_pipe) == -1) {
+        perror("Failed to create VM startup pipe");
+        return 1;
+    }
+    if (pipe(error_pipe) == -1) {
+        perror("Failed to create VM error pipe");
+        (void)close(ready_pipe[0]);
+        (void)close(ready_pipe[1]);
+        return 1;
+    }
+    if (fcntl(error_pipe[1], F_SETFD, FD_CLOEXEC) == -1) {
+        perror("Failed to set close-on-exec");
+        (void)close(ready_pipe[0]);
+        (void)close(ready_pipe[1]);
+        (void)close(error_pipe[0]);
+        (void)close(error_pipe[1]);
+        return 1;
+    }
 
-            // The child may have failed before creating its process group.
-            if (kill(started_vm->pid, SIGKILL) == -1 && errno != ESRCH) {
-                perror("Failed to stop VM process");
-            }
-        }
+    pid_t pid = fork();
+    if (pid == -1) {
+        perror("Failed to fork VM");
+        (void)close(ready_pipe[0]);
+        (void)close(ready_pipe[1]);
+        (void)close(error_pipe[0]);
+        (void)close(error_pipe[1]);
+        return 1;
+    }
+    if (pid == 0) {
+        (void)close(ready_pipe[1]);
+        (void)close(error_pipe[0]);
+        spawn_vm_child(vm, vm_dir, cpulimit_path, limit_str,
+                       ready_pipe[0], error_pipe[1]);
+        _exit(127);
+    }
 
-        int status;
-        pid_t waited_pid;
+    (void)close(ready_pipe[0]);
+    (void)close(error_pipe[1]);
 
+    struct rlimit memory_limit = {vm->type->ram_bytes, vm->type->ram_bytes};
+    struct rlimit file_limit = {vm->type->disk_bytes, vm->type->disk_bytes};
+
+    int failed = 0;
+    if (setpgid(pid, pid) == -1 && errno != EACCES) {
+        perror("Failed to create VM process group");
+        failed = 1;
+    }
+    if (!failed && prlimit(pid, RLIMIT_AS, &memory_limit, NULL) == -1) {
+        perror("Failed to set VM memory limit");
+        failed = 1;
+    }
+    if (!failed && prlimit(pid, RLIMIT_FSIZE, &file_limit, NULL) == -1) {
+        perror("Failed to set VM disk limit");
+        failed = 1;
+    }
+    if (!failed && write(ready_pipe[1], "G", 1) != 1) {
+        perror("Failed to start VM process");
+        failed = 1;
+    }
+    (void)close(ready_pipe[1]);
+
+    if (!failed) {
+        int child_errno = 0;
+        ssize_t received;
         do {
-            waited_pid = waitpid(started_vm->pid, &status, 0);
-        } while (waited_pid == -1 && errno == EINTR);
-
-        if (waited_pid == started_vm->pid ||
-            (waited_pid == -1 && errno == ECHILD)) {
-            started_vm->pid = 0;
-            started_vm->state = VM_STATE_RESERVED;
-        } else {
-            fprintf(stderr, "Could not confirm termination of VM %s.\n", started_vm->id);
+            received = read(error_pipe[0], &child_errno, sizeof(child_errno));
+        } while (received == -1 && errno == EINTR);
+        if (received != 0) {
+            if (received > 0) {
+                fprintf(stderr, "Failed to exec VM %s: %s\n", vm->id,
+                        strerror(child_errno));
+            } else {
+                perror("Failed to receive VM startup result");
+            }
+            failed = 1;
         }
     }
+    (void)close(error_pipe[0]);
+
+    if (failed) {
+        stop_vm_pid(pid);
+        return 1;
+    }
+
+    *result_pid = pid;
+    return 0;
 }
 
-int spawn_all_vms(Reservation *res) {
+int spawn_all_vms(const Reservation *res, pid_t *pids) {
+    char cpulimit_path[PATH_MAX];
+    if (find_cpulimit(cpulimit_path, sizeof(cpulimit_path)) != 0) {
+        return 1;
+    }
+
     for (size_t i = 0; i < res->num_vms; i++) {
         VM *vm = res->vms[i];
-        pid_t pid = fork();
-
-        if (pid == -1) {
-            int fork_error = errno;
-
-            fprintf(stderr, "Failed to start VM %s: %s\n", vm->id, strerror(fork_error));
-
-            stop_started_vms(res, i);
+        char vm_dir[MAX_PATH_SIZE];
+        int written = snprintf(vm_dir, sizeof(vm_dir),
+                               CLOUDIST_TMP_BASE "/%s/%s", res->id, vm->id);
+        if (written < 0 || (size_t)written >= sizeof(vm_dir)) {
+            fprintf(stderr, "VM directory path is too long.\n");
+            stop_started_vms(pids, i);
             return 1;
         }
 
-        if (pid == 0) {
-            if (setpgid(0, 0) == -1) {
-                _exit(EXIT_FAILURE);
-            }
-            spawn_vm_child(vm, res);
-            _exit(EXIT_FAILURE);
+        double cpu_limit = vm->type->cpulimit;
+        if (!isfinite(cpu_limit)) {
+            fprintf(stderr, "Invalid VM CPU limit.\n");
+            stop_started_vms(pids, i);
+            return 1;
+        }
+        if (cpu_limit < 1.0) {
+            cpu_limit = 1.0;
         }
 
-        vm->pid = pid;
-        vm->state = VM_STATE_RUNNING;
+        char limit_str[32];
+        written = snprintf(limit_str, sizeof(limit_str), "%.0f", cpu_limit);
+        if (written < 0 || (size_t)written >= sizeof(limit_str)) {
+            fprintf(stderr, "CPU limit is too large.\n");
+            stop_started_vms(pids, i);
+            return 1;
+        }
 
-        // Establish the group before another fork can fail. The child also
-        // calls setpgid so the workload inherits it regardless of scheduling.
-        if (setpgid(pid, pid) == -1 && errno != EACCES && errno != ESRCH) {
-            perror("Failed to create VM process group");
-            stop_started_vms(res, i + 1);
+        if (spawn_one_vm(vm, vm_dir, cpulimit_path, limit_str, &pids[i]) != 0) {
+            stop_started_vms(pids, i);
             return 1;
         }
     }

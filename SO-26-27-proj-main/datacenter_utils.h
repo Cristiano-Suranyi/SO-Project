@@ -72,24 +72,15 @@ Reservation *find_pending_reservation(DataCenter *dc, const char *reservation_id
 void reservation_destroy(DataCenter *dc, Reservation *reservation);
 
 /**
- * Runs in the child process after fork(): sets resource limits (RAM,
- * disk) and execs the VM's workload under cpulimit. Never returns
- * (either execs successfully or calls exit(1) on failure).
+ * Starts the processes of a reservation without changing its shared VM state.
+ * The caller holds reaper_lock so a fast-exiting child cannot be reaped before
+ * its PID is published. On failure, all already-started children are stopped.
  *
- * @param vm Pointer to the VM being spawned.
+ * @param res Snapshot of the reservation to start.
+ * @param pids Output array for the PIDs, one per VM.
+ * @return 0 on success, 1 on process startup failure.
  */
-void spawn_vm_child(VM *vm, Reservation *res);
-
-/**
- * Forks one child per VM in the reservation, calling spawn_vm_child()
- * in each child and recording the pid/state in the parent.
- *
- * @param res Pointer to the Reservation whose VMs should be spawned.
- *
- * @return 0 on success.
- * @return 1 if any fork() call fails.
- */
-int spawn_all_vms(Reservation *res);
+int spawn_all_vms(const Reservation *res, pid_t *pids);
 
 /**
  * Blocks until every VM's process has exited, updating each VM's state

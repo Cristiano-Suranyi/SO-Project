@@ -213,6 +213,8 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
         dc->reservations[dc->num_reservations] = *reservation;
         dc->num_reservations++;
         result = 0;
+      } else {
+        result = 2; /* Internal allocation failure. */
       }
     }
 
@@ -439,56 +441,37 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
     }
 
     pthread_mutex_unlock(&dc->reservations_lock);
-    return 1;
+    return 2; /* Filesystem/I/O failure. */
   }
 
-  /* Prevent the reaper from collecting children during startup. */
+  /* A child can exit immediately. Do not reap it before its PID is registered. */
   pthread_mutex_lock(&dc->reaper_lock);
 
-  for (size_t i = 0; i < dc->num_servers; i++) {
-    pthread_mutex_lock(&dc->servers[i].lock);
-  }
+  /* Fork and prepare children without holding the server/reservation locks.
+   * The STARTING reservation owns these VM pointers until startup ends. */
+  pid_t pids[MAX_RESERVATION_VMS] = {0};
+  int spawn_result = spawn_all_vms(&copy, pids);
 
   pthread_mutex_lock(&dc->reservations_lock);
-
-  /* Find the reservation again because the array may have moved. */
   res = find_reservation(dc, reservation_id);
 
-  int result = 1;
-
   if (res != NULL && res->state == RES_STATE_STARTING) {
-    if (spawn_all_vms(res) == 0) {
-      res->state = RES_STATE_RUNNING;
-      result = 0;
-    }
-    else {
-      /*
-       * Only return to PENDING if no VM is still running.
-       */
-      int has_running_vms = 0;
-
-      for (size_t i = 0; i < res->num_vms; i++) {
-        if (res->vms[i]->state == VM_STATE_RUNNING) {
-          has_running_vms = 1;
-          break;
-        }
+    if (spawn_result == 0) {
+      for (size_t i = 0; i < copy.num_vms; i++) {
+        copy.vms[i]->pid = pids[i];
+        copy.vms[i]->state = VM_STATE_RUNNING;
       }
-
-      res->state = has_running_vms
-        ? RES_STATE_RUNNING
-        : RES_STATE_PENDING;
+      res->state = RES_STATE_RUNNING;
+    } else {
+      /* spawn_all_vms already stopped/reaped any children it started. */
+      res->state = RES_STATE_PENDING;
     }
   }
 
   pthread_mutex_unlock(&dc->reservations_lock);
-
-  for (size_t i = dc->num_servers; i > 0; i--) {
-    pthread_mutex_unlock(&dc->servers[i - 1].lock);
-  }
-
   pthread_mutex_unlock(&dc->reaper_lock);
 
-  return result;
+  return spawn_result == 0 ? 0 : 2; /* 2: infrastructure failure. */
 }
 
 int datacenter_list(DataCenter *dc) {

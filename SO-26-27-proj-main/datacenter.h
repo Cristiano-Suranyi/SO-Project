@@ -135,7 +135,7 @@ int datacenter_define_VM(DataCenter *dc, struct VMType *type);
  * @param reservation Pointer to a Reservation.
  *
  * @return 0 on success.
- * @return 1 on error.
+ * @return 1 for invalid or unavailable reservations, 2 for internal failures.
  */
 int datacenter_reserve(DataCenter *dc, Reservation *reservation);
 
@@ -156,7 +156,7 @@ int datacenter_list(DataCenter *dc);
  * @param reservation_id ID of the reservation to execute.
  *
  * @return 0 on success.
- * @return 1 on error.
+ * @return 1 for invalid reservation states, 2 for I/O/process failures.
  */
 int datacenter_execute(DataCenter *dc, const char *reservation_id);
 

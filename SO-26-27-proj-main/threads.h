@@ -11,14 +11,15 @@ typedef struct {
     char **files;           // Array with paths to .conf files
     int num_files;          // Total number of files
     int current_index;      // Current file index to be retrieved by a thread
-    pthread_mutex_t lock;   // Mutex protecting the queue
+    pthread_mutex_t lock;   // Mutex protecting the queue and fatal_error
+    int fatal_error;         // Only infrastructure errors; invalid commands are recoverable.
 } WorkQueue;
 
 
 /**
- * Initializes the Work Queue (WorkQueue).
+ * Initializes the Work Queue (WorkQueue). Returns 0 on success.
  */
-void work_queue_init(WorkQueue *queue, DataCenter *dc, char **files, int num_files);
+int work_queue_init(WorkQueue *queue, DataCenter *dc, char **files, int num_files);
 
 /**
  * Destroys the Work Queue and releases its locks.

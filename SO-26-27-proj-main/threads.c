@@ -11,12 +11,21 @@
 #include "constants.h"
 
 
-void work_queue_init(WorkQueue *queue, DataCenter *dc, char **files, int num_files) {
+int work_queue_init(WorkQueue *queue, DataCenter *dc, char **files, int num_files) {
     queue->dc = dc;
     queue->files = files;
     queue->num_files = num_files;
     queue->current_index = 0;
-    pthread_mutex_init(&queue->lock, NULL);
+    queue->fatal_error = 0;
+    return pthread_mutex_init(&queue->lock, NULL) == 0 ? 0 : 1;
+}
+
+/* A malformed/invalid command should not abort the next command in the file.
+ * I/O, allocation and VM startup failures must reach main() instead. */
+static void work_queue_mark_error(WorkQueue *queue) {
+    pthread_mutex_lock(&queue->lock);
+    queue->fatal_error = 1;
+    pthread_mutex_unlock(&queue->lock);
 }
 
 void work_queue_destroy(WorkQueue *queue) {
@@ -39,7 +48,7 @@ void *thread_for_each_file(void *arg_queue){
             break;
         }
 
-		int fd = open(file_path, O_RDONLY);
+		int fd = open(file_path, O_RDONLY | O_CLOEXEC);
 
 		if (fd == -1) {
 			fprintf(stderr, "Error opening conf file: %s\n", file_path);
@@ -81,8 +90,12 @@ void *thread_for_each_file(void *arg_queue){
 						continue;
 					}
 
-					if (datacenter_reserve(queue->dc, &reservation) != 0) {
+					int reserve_result = datacenter_reserve(queue->dc, &reservation);
+					if (reserve_result != 0) {
 						fprintf(stderr, "Failed to reserve VMs.\n");
+						if (reserve_result == 2) {
+							work_queue_mark_error(queue);
+						}
 						continue;
 					}
 
@@ -99,8 +112,12 @@ void *thread_for_each_file(void *arg_queue){
 						continue;
 					}
 
-					if (datacenter_execute(queue->dc, id) != 0) {
+					int exec_result = datacenter_execute(queue->dc, id);
+					if (exec_result != 0) {
 						fprintf(stderr, "Failed to execute reservation.\n");
+						if (exec_result == 2) {
+							work_queue_mark_error(queue);
+						}
 						continue;
 					}
 
@@ -112,6 +129,7 @@ void *thread_for_each_file(void *arg_queue){
 				case CMD_LIST: {
 					if (datacenter_list(queue->dc) != 0) {
 						fprintf(stderr, "Failed to list VMs.\n");
+						work_queue_mark_error(queue);
 						continue;
 					}
 
@@ -168,7 +186,10 @@ void *thread_for_each_file(void *arg_queue){
 				}
 			}
 		}
-		close(fd);
+		if (close(fd) == -1) {
+			perror("Failed to close config file");
+			work_queue_mark_error(queue);
+		}
 	}
     return NULL;
 }
@@ -191,7 +212,10 @@ int threads_pool_start_and_wait(DataCenter *dc, char **conf_files, int num_files
     }
 
     WorkQueue queue;
-    work_queue_init(&queue, dc, conf_files, num_files);
+    if (work_queue_init(&queue, dc, conf_files, num_files) != 0) {
+        fprintf(stderr, "Failed to initialize work queue mutex.\n");
+        return 1;
+    }
 
     pthread_t *threads = malloc(actual_threads * sizeof(pthread_t));
 
@@ -222,6 +246,9 @@ int threads_pool_start_and_wait(DataCenter *dc, char **conf_files, int num_files
     }
 
     free(threads);
+    if (queue.fatal_error) {
+        result = 1;
+    }
     work_queue_destroy(&queue);
 
     return result;
