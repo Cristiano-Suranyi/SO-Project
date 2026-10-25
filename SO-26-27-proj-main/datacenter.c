@@ -125,7 +125,7 @@ int datacenter_define_VM(DataCenter *dc, VMType *type){
     return 1;
   }
 
-  // Evita overflow na conversão GB -> bytes.
+  // Prevents overflow in GB -> bytes conversion.
   rlim_t max_gb = ((rlim_t)-1) >> 30;
   if (type->required.ram > max_gb || type->required.disk > max_gb) {
     fprintf(stderr, "VM resources too large.\n");

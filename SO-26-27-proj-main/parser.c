@@ -46,7 +46,7 @@ static int skip_spaces(int fd, char *first){
  * Stops when a space or newline is found.
  *
  * @param fd File descriptor to read from.
- * @param buffer Buffer to read into.´
+ * @param buffer Buffer to read into.
  * @param max Max bytes to read.
  * @param delimiter Pointer where the terminating character is stored.
  *

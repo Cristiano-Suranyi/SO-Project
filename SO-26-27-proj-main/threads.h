@@ -7,40 +7,40 @@
 
 
 typedef struct {
-    DataCenter *dc;         // Ponteiro para o DataCenter
-    char **files;           // Array com os caminhos dos ficheiros .conf
-    int num_files;          // Número total de ficheiros
-    int current_index;      // Ficheiro atual a ser retirado pela thread
-    pthread_mutex_t lock;   // Mutex de proteção da fila
+    DataCenter *dc;         // Pointer to the DataCenter
+    char **files;           // Array with paths to .conf files
+    int num_files;          // Total number of files
+    int current_index;      // Current file index to be retrieved by a thread
+    pthread_mutex_t lock;   // Mutex protecting the queue
 } WorkQueue;
 
 
 /**
- * Inicializa a Fila de Trabalho (WorkQueue).
+ * Initializes the Work Queue (WorkQueue).
  */
 void work_queue_init(WorkQueue *queue, DataCenter *dc, char **files, int num_files);
 
 /**
- * Destrói a Fila de Trabalho e liberta os seus trincos.
+ * Destroys the Work Queue and releases its locks.
  */
 void work_queue_destroy(WorkQueue *queue);
 
 /**
- * Função executada por cada Worker Thread para processar ficheiros .conf em paralelo.
+ * Function executed by each Worker Thread to process .conf files in parallel.
  *
- * @param arg_queue Ponteiro para a estrutura WorkQueue.
- * @return NULL no término da thread.
+ * @param arg_queue Pointer to the WorkQueue structure.
+ * @return NULL upon thread completion.
  */
 void *thread_for_each_file(void *arg_queue);
 
 /**
- * Cria e lança o Pool de Worker Threads, aguardando que todas concluam o processamento.
+ * Creates and launches the Worker Thread Pool, waiting for all threads to finish processing.
  *
- * @param dc Ponteiro para o DataCenter.
- * @param conf_files Array com os nomes dos ficheiros .conf.
- * @param num_files Número total de ficheiros.
- * @param max_threads Número máximo de worker threads a criar.
- * @return 0 em caso de sucesso, 1 em caso de erro.
+ * @param dc Pointer to the DataCenter.
+ * @param conf_files Array with the paths of the .conf files.
+ * @param num_files Total number of files.
+ * @param max_threads Maximum number of worker threads to create.
+ * @return 0 on success, 1 on error.
  */
 int threads_pool_start_and_wait(DataCenter *dc, char **conf_files, int num_files, size_t max_threads);
 

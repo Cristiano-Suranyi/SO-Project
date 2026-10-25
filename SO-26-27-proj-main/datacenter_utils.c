@@ -86,8 +86,7 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 			}
 
 			if (hosted_count[item->server_id - 1] >= MAX_HOSTED_VMS) {
-        fprintf(stderr,
-                "Server \"%zu\" reached the maximum number of hosted VMs.\n",
+        fprintf(stderr, "Server \"%zu\" reached the maximum number of hosted VMs.\n",
                 item->server_id);
         return 1;
     	}
@@ -287,7 +286,7 @@ void spawn_vm_child(VM *vm, Reservation *res) {
 
     execlp("cpulimit", "cpulimit", "-q", "-f", "-l", cpulimit_str, "--", vm->type->exec_path, NULL);
 
-    // Se o código chegar aqui, o execlp falhou
+    // If execution reaches here, execlp failed
     perror("Erro no exec");
     _exit(EXIT_FAILURE);
 }
@@ -305,10 +304,10 @@ int spawn_all_vms(Reservation *res) {
                     vm->id,
                     strerror(fork_error));
 
-            /*
-             * A fork failure must not leave earlier VMs running
-             * while this reservation is treated as unstarted.
-             */
+            
+            // A fork failure must not leave earlier VMs running
+            // while this reservation is treated as unstarted.
+
             for (size_t j = 0; j < i; j++) {
                 VM *started_vm = res->vms[j];
 
@@ -316,8 +315,7 @@ int spawn_all_vms(Reservation *res) {
                     continue;
                 }
 
-                if (kill(started_vm->pid, SIGKILL) == -1 &&
-                    errno != ESRCH) {
+                if (kill(started_vm->pid, SIGKILL) == -1 && errno != ESRCH) {
                     perror("Failed to stop VM process");
                 }
 
@@ -333,9 +331,7 @@ int spawn_all_vms(Reservation *res) {
                     started_vm->pid = 0;
                     started_vm->state = VM_STATE_RESERVED;
                 } else {
-                    fprintf(stderr,
-                            "Could not confirm termination of VM %s.\n",
-                            started_vm->id);
+                    fprintf(stderr, "Could not confirm termination of VM %s.\n", started_vm->id);
                 }
             }
 
@@ -486,17 +482,14 @@ void handle_finished_vm(DataCenter *dc, pid_t pid, int status) {
     VM *vm = find_vm_by_pid(dc, pid, &reservation);
 
     if (vm == NULL) {
-        fprintf(stderr, "Finished process with unknown VM PID %ld.\n",
-                (long)pid);
+        fprintf(stderr, "Finished process with unknown VM PID %ld.\n", (long)pid);
         return;
     }
 
     if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-        fprintf(stderr, "VM %s exited with status %d.\n",
-                vm->id, WEXITSTATUS(status));
+        fprintf(stderr, "VM %s exited with status %d.\n", vm->id, WEXITSTATUS(status));
     } else if (WIFSIGNALED(status)) {
-        fprintf(stderr, "VM %s was terminated by signal %d.\n",
-                vm->id, WTERMSIG(status));
+        fprintf(stderr, "VM %s was terminated by signal %d.\n", vm->id, WTERMSIG(status));
     }
 
     vm->state = VM_STATE_TERMINATED;
