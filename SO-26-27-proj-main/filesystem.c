@@ -270,8 +270,17 @@ static int copy_directory(const char *source_dir, const char *dest_dir) {
         char source_path[MAX_PATH_SIZE];
         char destination_path[MAX_PATH_SIZE];
 
-        snprintf(source_path, sizeof(source_path), "%s/%s", source_dir, entry->d_name);
-        snprintf(destination_path, sizeof(destination_path), "%s/%s", dest_dir, entry->d_name);
+        int source_length = snprintf(source_path, sizeof(source_path), "%s/%s",
+                                     source_dir, entry->d_name);
+        int destination_length = snprintf(destination_path, sizeof(destination_path),
+                                          "%s/%s", dest_dir, entry->d_name);
+
+        if (source_length < 0 || (size_t)source_length >= sizeof(source_path) ||
+            destination_length < 0 || (size_t)destination_length >= sizeof(destination_path)) {
+            fprintf(stderr, "Directory entry path is too long.\n");
+            result = 1;
+            break;
+        }
 
         struct stat st;
         int stat_status = stat(source_path, &st);
