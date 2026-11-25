@@ -327,7 +327,7 @@ static int datacenter_process_all_config_files(DataCenter * dc, char * input_dir
     return ret;
 }
 
-int datacenter_run(DataCenter *dc, size_t num_servers, Resources *resources, char * input_dir, size_t num_workers, size_t local_cores) {
+int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources, size_t local_cores) {
   if (num_servers == 0 || resources->ram == 0 || resources->disk == 0 || resources->cpu <= 0.0) {
     fprintf(stderr, "Invalid configuration values.\n");
     return 1;
@@ -349,11 +349,6 @@ int datacenter_run(DataCenter *dc, size_t num_servers, Resources *resources, cha
 
   dc->num_servers = num_servers;
   dc->local_cores = local_cores;
-
-  if(datacenter_process_all_config_files(dc, input_dir, num_workers)) {
-    fprintf(stderr, "Failed to parse all config files.\n");
-    return 1;
-  }
 
   return 0;
 }
