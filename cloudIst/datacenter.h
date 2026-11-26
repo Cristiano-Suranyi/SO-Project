@@ -67,7 +67,19 @@ void datacenter_destroy(DataCenter *dc);
  * @return 0 on success.
  * @return 1 on error.
  */
-int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources, size_t local_cores);
+int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources_per_server, size_t local_cores);
+
+/**
+ * Gets the Data Center specifications.
+ *
+ * @param dc Pointer to the Data Center.
+ * @param num_servers Receives the number of servers.
+ * @param resources_per_server Receives the resources of each server.
+ *
+ * @return 0 on success.
+ * @return 1 on error.
+ */
+int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server);
 
 /**
  * Defines a VM for the Data Center

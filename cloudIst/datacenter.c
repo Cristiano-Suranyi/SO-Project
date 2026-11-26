@@ -327,8 +327,8 @@ static int datacenter_process_all_config_files(DataCenter * dc, char * input_dir
     return ret;
 }
 
-int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources, size_t local_cores) {
-  if (num_servers == 0 || resources->ram == 0 || resources->disk == 0 || resources->cpu <= 0.0) {
+int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources_per_server, size_t local_cores) {
+  if (num_servers == 0 || resources_per_server->ram == 0 || resources_per_server->disk == 0 || resources_per_server->cpu <= 0.0) {
     fprintf(stderr, "Invalid configuration values.\n");
     return 1;
   }
@@ -342,8 +342,8 @@ int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resource
 
   for (size_t i = 0; i < num_servers; i++) {
     dc->servers[i].id = i+1;
-    dc->servers[i].total = *resources;
-    dc->servers[i].available = *resources;
+    dc->servers[i].total = *resources_per_server;
+    dc->servers[i].available = *resources_per_server;
     dc->servers[i].num_hosted_vms = 0;
   }
 
@@ -351,6 +351,27 @@ int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resource
   dc->local_cores = local_cores;
 
   return 0;
+}
+
+int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server){
+  if (dc == NULL || num_servers == NULL || resources_per_server == NULL) { //nao configurado
+        return 1;
+    }
+
+    if (pthread_mutex_lock(&dc->lock) != 0) {
+        return 1;
+    }
+
+    int configured = dc->servers != NULL && dc->num_servers > 0;
+
+    if (configured) {
+        *num_servers = dc->num_servers;
+        *resources_per_server = dc->servers[0].total;
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+
+    return configured ? 0 : 1;
 }
 
 int datacenter_define_VM(DataCenter *dc, VMType *type){
