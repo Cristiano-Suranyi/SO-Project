@@ -6,10 +6,64 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <time.h>
+#include <errno.h>
 
 #include "api.h"
 #include "parser.h"
+#include "constants.h"
+#include "filesystem.h"
 
+static int req_fd = -1;
+static int resp_fd = -1;
+static char req_path[MAX_PIPE_PATH_LENGTH] = {0};
+static char resp_path[MAX_PIPE_PATH_LENGTH] = {0};
+
+static int valid_pipe_path(const char *path) {
+    if (path == NULL) {
+        return 0;
+    }
+    size_t len = strlen(path);
+    return len > 0 && len < MAX_PIPE_PATH_LENGTH;
+}
+
+// Closes open FDs and deletes the created FIFOs. Safe to call multiple times.
+static int cleanup_client_pipes(void) {
+    int ret = 0;
+
+    if (req_fd != -1) {
+        if (close(req_fd) == -1) {
+            perror("close request pipe");
+            ret = 1;
+        }
+        req_fd = -1;
+    }
+
+    if (resp_fd != -1) {
+        if (close(resp_fd) == -1) {
+            perror("close response pipe");
+            ret = 1;
+        }
+        resp_fd = -1;
+    }
+
+    if (req_path[0] != '\0') {
+        if (unlink(req_path) == -1 && errno != ENOENT) {
+            perror("unlink request pipe");
+            ret = 1;
+        }
+        req_path[0] = '\0';
+    }
+
+    if (resp_path[0] != '\0') {
+        if (unlink(resp_path) == -1 && errno != ENOENT) {
+            perror("unlink response pipe");
+            ret = 1;
+        }
+        resp_path[0] = '\0';
+    }
+
+    return ret;
+}
 
 void pretty_print_cloud_specs(size_t num_servers, size_t ram, size_t disk, double cpus) {
     printf("╔══════════════════════════════════════════╗\n");
@@ -49,8 +103,40 @@ int cloudIst_connect(char const* req_pipe_path, char const* resp_pipe_path, char
     (void) server_pipe_path;
     (void) client_id;
 
-    //TODO: create pipes and connect to the server through the server_pipe_path
-    printf("Connect: Implement me pls\n");
+    // Validate Paths
+    if (!valid_pipe_path(req_pipe_path) || !valid_pipe_path(resp_pipe_path) || !valid_pipe_path(server_pipe_path)) {
+        fprintf(stderr, "Invalid pipe path (must have 1 to %d characters)\n", MAX_PIPE_PATH_LENGTH - 1);
+        return 1;
+    }
+
+    if (strcmp(req_pipe_path, resp_pipe_path) == 0) {
+        fprintf(stderr, "Request and response pipes must be different\n");
+        return 1;
+    }
+
+    // Create the two client FIFOs
+    if (mkfifo(req_pipe_path, 0640) == -1) {
+        if (errno == EEXIST) {
+            fprintf(stderr, "Pipe %s already exists\n", req_pipe_path);
+        } else {
+            perror("mkfifo request pipe");
+        }
+        return 1;
+    }
+
+    if (mkfifo(resp_pipe_path, 0640) == -1) {
+        if (errno == EEXIST) {
+            fprintf(stderr, "Pipe %s already exists\n", resp_pipe_path);
+        } else {
+            perror("mkfifo response pipe");
+        }
+        unlink(req_pipe_path);
+        return 1;
+    }
+
+    // Store the paths for cleanup/disconnect (they are valid and can be used)
+    strcpy(req_path, req_pipe_path);
+    strcpy(resp_path, resp_pipe_path);
 
     // TODO: These values should be initialized with data received from the server
     size_t num_servers = 0, ram = 0, disk = 0;
