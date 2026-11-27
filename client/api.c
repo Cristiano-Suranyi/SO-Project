@@ -302,11 +302,51 @@ int cloudIst_run(char *reservation_id) {
 }
 
 int cloudIst_list_vms() {
-    //TODO: send List command to the server (through the request pipe) and wait for the response (through the response pipe)
-    printf("Implement me pls\n");
+    if (req_fd == -1 || resp_fd == -1) {
+        fprintf(stderr, "Not connected\n");
+        return 1;
+    }
 
-    //TODO: dont forget to print output to stdout using the format from function print_vm()
-    return 0;
+    char op = (char) LIST;
+    if (write_all(req_fd, &op, sizeof(op)) != 1) {
+        fprintf(stderr, "Failed to send LIST request\n");
+        return 1;
+    }
+
+    // Response: [result][num_vms] + num_vms * [vm_id 44][type_id 40][client_id][server_id][state]
+    char result = 1;
+    size_t num_vms = 0;
+    if (read_all(resp_fd, &result, sizeof(result)) != 1 ||
+        read_all(resp_fd, &num_vms, sizeof(num_vms)) != 1) {
+        fprintf(stderr, "Failed to read LIST response\n");
+        return 1;
+    }
+
+    for (size_t i = 0; i < num_vms; i++) {
+        char vm_id[MAX_VM_ID_STRING];
+        char vm_type_id[MAX_STRING_SIZE];
+        int client_id;
+        size_t server_id;
+        char vm_state;
+
+        if (read_all(resp_fd, vm_id, sizeof(vm_id)) != 1 ||
+            read_all(resp_fd, vm_type_id, sizeof(vm_type_id)) != 1 ||
+            read_all(resp_fd, &client_id, sizeof(client_id)) != 1 ||
+            read_all(resp_fd, &server_id, sizeof(server_id)) != 1 ||
+            read_all(resp_fd, &vm_state, sizeof(vm_state)) != 1) {
+            fprintf(stderr, "Failed to read LIST entry\n");
+            return 1;
+        }
+
+        // Ensure string termination
+        vm_id[sizeof(vm_id) - 1] = '\0';
+        vm_type_id[sizeof(vm_type_id) - 1] = '\0';
+
+        if (result == 0)
+            print_vm(vm_id, vm_type_id, server_id, vm_state);
+    }
+
+    return result != 0;
 }
 
 
@@ -340,8 +380,6 @@ int send_command(ParsedCommand *cmd) {
         case CMD_LIST:
             if (cloudIst_list_vms()) {
                 fprintf(stderr, "Failed to list VMs.\n");
-            } else {
-                printf("show list");
             }
             break;
 
