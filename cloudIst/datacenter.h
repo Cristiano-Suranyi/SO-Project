@@ -9,6 +9,7 @@
 #include "../common/constants.h"
 #include "../common/filesystem.h"
 #include "../common/common.h"
+#include "../common/protocol.h"
 
 
 typedef struct DataCenter {
@@ -28,6 +29,13 @@ typedef struct DataCenter {
 
     size_t local_cores;
 } DataCenter;
+
+typedef enum {
+    DC_RESERVE_OK = 0,
+    DC_RESERVE_ERROR = 1,
+    DC_RESERVE_RETRY = 2
+} DCReserveResult;
+
 /**
  * Thread-safe printf: prints to stdout while holding the print lock
  * and flushes stdout before returning.
@@ -67,19 +75,7 @@ void datacenter_destroy(DataCenter *dc);
  * @return 0 on success.
  * @return 1 on error.
  */
-int datacenter_configure(DataCenter *dc, size_t num_servers, Resources *resources_per_server, size_t local_cores);
-
-/**
- * Gets the Data Center specifications.
- *
- * @param dc Pointer to the Data Center.
- * @param num_servers Receives the number of servers.
- * @param resources_per_server Receives the resources of each server.
- *
- * @return 0 on success.
- * @return 1 on error.
- */
-int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server);
+int datacenter_configure(DataCenter *dc, size_t num_servers, const Resources *resources_per_server, size_t local_cores);
 
 /**
  * Defines a VM for the Data Center
@@ -130,5 +126,29 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id);
  * @param delay_ms Delay in ms.
  */
 void datacenter_wait(unsigned int delay_ms);
+
+//
+
+
+/**
+ * Gets the Data Center specifications.
+ *
+ * @param dc Pointer to the Data Center.
+ * @param num_servers Receives the number of servers.
+ * @param resources_per_server Receives the resources of each server.
+ *
+ * @return 0 on success.
+ * @return 1 on error.
+ */
+int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server);
+
+
+int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned int client_id, pid_t client_pid);
+
+int datacenter_execute_for_client(DataCenter *dc, const char *reservation_id, unsigned int client_id);
+
+int datacenter_snapshot_vms(DataCenter *dc, VMListEntry **entries, size_t *count);
+
+void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id);
 
 #endif // DATACENTER__H

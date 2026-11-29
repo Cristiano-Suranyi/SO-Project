@@ -46,7 +46,17 @@ static int reservation_exists(DataCenter *dc, const char* reservation_id){
 #include <math.h>
 
 int reservation_validate(DataCenter *dc, Reservation *reservation) {
+
+	if (dc == NULL || reservation == NULL || reservation->items_count == 0 || reservation->items_count > MAX_RESERVATIONS_ITEMS) {
+    return 1;
+	}
+
 	pthread_mutex_lock(&dc->lock);
+
+	if (dc->servers == NULL || dc->num_servers == 0) {
+    pthread_mutex_unlock(&dc->lock);
+    return 1;
+	}
 
 	Resources total_resourcers[dc->num_servers];
 	size_t count_hosted_vms[dc->num_servers];
@@ -63,10 +73,11 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 	for (size_t i = 0; i < reservation->items_count; i++) {
 		size_t amount = reservation->items[i].amount;
 
-    if (amount == 0 || amount > MAX_RESERVATION_VMS - total_vms) {
+    	if (amount == 0 || amount > MAX_RESERVATION_VMS - total_vms) {
 			fprintf(stderr, "Reservation exceeds VM limit or has zero VMs.\n");
+			pthread_mutex_unlock(&dc->lock);
 			return 1;
-    }
+    	}
 
 		total_vms += amount;
 
