@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <sys/wait.h>
@@ -240,6 +241,39 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
                 return 1;
         }
     }  
+}
+
+int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned int client_id, pid_t client_pid) {
+
+    if (dc == NULL || request == NULL || client_pid <= 0 || client_id > INT_MAX ||
+        request->items_count == 0 || request->items_count > MAX_RESERVATIONS_ITEMS ||
+        request->id[0] == '\0' || memchr(request->id, '\0', sizeof(request->id)) == NULL) {
+      return DC_RESERVE_ERROR;
+    }
+
+    Reservation reservation = {0};
+    memcpy(reservation.id, request->id, sizeof(reservation.id));
+    reservation.items_count = request->items_count;
+    reservation.timeout_seconds = request->timeout_seconds;
+    reservation.owner_client_id = client_id;
+    reservation.owner_pid = client_pid;
+    reservation.owner_connected = 1;
+
+    for (size_t i = 0; i < request->items_count; i++) {
+        const ReservationItem *item = &request->items[i];
+
+        if (item->vm_type_id[0] == '\0' ||
+            memchr(item->vm_type_id, '\0', sizeof(item->vm_type_id)) == NULL) {
+            return DC_RESERVE_ERROR;
+        }
+
+        memcpy(reservation.items[i].vm_type_id, item->vm_type_id, sizeof(reservation.items[i].vm_type_id));
+        reservation.items[i].amount = item->amount;
+        reservation.items[i].server_id = item->server_id;
+    }
+
+    
+    return reservation_try_apply(dc, &reservation);
 }
 
 int datacenter_execute(DataCenter *dc, const char *reservation_id) {

@@ -29,9 +29,10 @@ VMType *VMType_exists(DataCenter *dc, const char* type_id){
  * @return 1 if the reservation exists.
  * @return 0 if the reservation does not exist.
  */	
-static int reservation_exists(DataCenter *dc, const char* reservation_id){
+static int reservation_exists(DataCenter *dc, const char* reservation_id, unsigned int client_id){
 	for(size_t i = 0; i < dc->num_reservations; i++){
-		if(strncmp(reservation_id, dc->reservations[i].id, MAX_STRING_SIZE) == 0){
+		if(dc->reservations[i].owner_client_id == client_id &&
+           strncmp(reservation_id, dc->reservations[i].id, MAX_STRING_SIZE) == 0){
 			return 1;
 		}
 	}
@@ -45,16 +46,14 @@ static int reservation_exists(DataCenter *dc, const char* reservation_id){
 #include <pthread.h>
 #include <math.h>
 
-int reservation_validate(DataCenter *dc, Reservation *reservation) {
+static int reservation_validate_locked(DataCenter *dc, Reservation *reservation) {
 
 	if (dc == NULL || reservation == NULL || reservation->items_count == 0 || reservation->items_count > MAX_RESERVATIONS_ITEMS) {
     return 1;
 	}
 
-	pthread_mutex_lock(&dc->lock);
 
 	if (dc->servers == NULL || dc->num_servers == 0) {
-    pthread_mutex_unlock(&dc->lock);
     return 1;
 	}
 
@@ -75,7 +74,6 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 
     	if (amount == 0 || amount > MAX_RESERVATION_VMS - total_vms) {
 			fprintf(stderr, "Reservation exceeds VM limit or has zero VMs.\n");
-			pthread_mutex_unlock(&dc->lock);
 			return 1;
     	}
 
@@ -87,13 +85,11 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 
 		if(vm_type == NULL){
 			fprintf(stderr, "VM of type %s does not exist\n", item->vm_type_id);
-        	pthread_mutex_unlock(&dc->lock);
 			return 1;
 		}
 
 		if (item->server_id == 0 || item->server_id > dc->num_servers) {
 			fprintf(stderr, "Invalid server in reservation.\n");
-        	pthread_mutex_unlock(&dc->lock);
 			return 1;
 		}
 
@@ -102,7 +98,6 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 		for (size_t j = 0; j < item->amount; j++) {
 			if (!resources_can_fit(total_resourcers[server_idx], vm_type->required)) {
 				fprintf(stderr, "Server \"%zu\" does not have enough total resources.\n", item->server_id);
-				pthread_mutex_unlock(&dc->lock);
 				return 1;
 			}
 
@@ -118,13 +113,22 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
 	for(size_t i = 0; i < dc->num_servers; i++) {
 		if(count_hosted_vms[i] > MAX_HOSTED_VMS) {
 			fprintf(stderr, "Reservation exceeds VM limit\n");
-			pthread_mutex_unlock(&dc->lock);
 			return 1;
 		}
 	}
-	pthread_mutex_unlock(&dc->lock);
 
 	return 0;
+}
+
+int reservation_validate(DataCenter *dc, Reservation *reservation) {
+    if (dc == NULL || reservation == NULL)
+        return 1;
+
+    pthread_mutex_lock(&dc->lock);
+    int result = reservation_validate_locked(dc, reservation);
+    pthread_mutex_unlock(&dc->lock);
+
+    return result;
 }
 
 /* 
@@ -177,6 +181,7 @@ static int reservation_apply(DataCenter *dc, Reservation *reservation){
 			new_vm->type = item->vm_type;
 			new_vm->server = server;
 			new_vm->state = VM_STATE_RESERVED;
+			new_vm->client_id = (int)reservation->owner_client_id;
 
 			resources_sub(&server->available, item->vm_type->required);
 
@@ -192,22 +197,20 @@ static int reservation_apply(DataCenter *dc, Reservation *reservation){
 	return 0;
 }
 
-int reservation_try_apply(DataCenter *dc, Reservation *reservation) {
+
+static int reservation_try_apply_locked(DataCenter *dc, Reservation *reservation) {
 	Resources available_resourcers[dc->num_servers];
 	size_t saved_num_hosted_vms[dc->num_servers];
 	memset(available_resourcers, 0, sizeof(available_resourcers));
 	memset(saved_num_hosted_vms, 0, sizeof(saved_num_hosted_vms));
 
-	pthread_mutex_lock(&dc->lock);
 
-	if (reservation_exists(dc, reservation->id)) {
+	if (reservation_exists(dc, reservation->id, reservation->owner_client_id)) {
 		fprintf(stderr, "Reservation with id %s already exists.\n", reservation->id);
-		pthread_mutex_unlock(&dc->lock);
 		return DC_RESERVE_ERROR;
 	}
 
 	if (dc->num_reservations >= MAX_RESERVATIONS) {
-		pthread_mutex_unlock(&dc->lock);
 		return DC_RESERVE_RETRY;
 	}
 
@@ -224,13 +227,11 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation) {
 		size_t server_idx = item->server_id-1;
 
 		if (item->amount > MAX_HOSTED_VMS - saved_num_hosted_vms[server_idx]){
-			pthread_mutex_unlock(&dc->lock);
 			return DC_RESERVE_RETRY;
 	  	}
 
 		for (size_t j = 0; j < item->amount; j++) {
 			if (!resources_can_fit(available_resourcers[server_idx], vm_type->required)) {
-				pthread_mutex_unlock(&dc->lock);
 				return DC_RESERVE_RETRY;
 			}
 
@@ -239,16 +240,30 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation) {
 		}
 	}
 	
-	if (reservation_apply(dc, reservation) != 0) {
-    	pthread_mutex_unlock(&dc->lock);
-    	return DC_RESERVE_ERROR;
-	}
 
-  	dc->reservations[dc->num_reservations++] = *reservation;
-	
+    if (reservation_apply(dc, reservation) != 0)
+        return DC_RESERVE_ERROR;
+
+    dc->reservations[dc->num_reservations++] = *reservation;
+    return DC_RESERVE_OK;
+}
+
+int reservation_try_apply(DataCenter *dc, Reservation *reservation){
+    if (dc == NULL || reservation == NULL) {
+        return DC_RESERVE_ERROR;
+    }
+
+	pthread_mutex_lock(&dc->lock);
+
+	int result = reservation_validate_locked(dc, reservation);
+
+	if (result == 0)
+		result = reservation_try_apply_locked(dc, reservation);
+	else
+		result = DC_RESERVE_ERROR;
+
 	pthread_mutex_unlock(&dc->lock);
-
-	return DC_RESERVE_OK;
+	return result;
 }
 
 
