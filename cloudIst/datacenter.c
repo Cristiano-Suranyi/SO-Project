@@ -262,8 +262,7 @@ int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned
     for (size_t i = 0; i < request->items_count; i++) {
         const ReservationItem *item = &request->items[i];
 
-        if (item->vm_type_id[0] == '\0' ||
-            memchr(item->vm_type_id, '\0', sizeof(item->vm_type_id)) == NULL) {
+        if (item->vm_type_id[0] == '\0' || memchr(item->vm_type_id, '\0', sizeof(item->vm_type_id)) == NULL) {
             return DC_RESERVE_ERROR;
         }
 
@@ -272,22 +271,117 @@ int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned
         reservation.items[i].server_id = item->server_id;
     }
 
-    
     return reservation_try_apply(dc, &reservation);
 }
 
-int datacenter_execute(DataCenter *dc, const char *reservation_id) {
-    pthread_mutex_lock(&dc->lock);
-    Reservation *res = find_pending_reservation(dc, reservation_id);
+// Caller holds dc->lock.
+static void release_pending_vm(VM *vm) {
+    Server *server = vm->server;
 
-    if (!res) {
+    for (size_t i = 0; i < server->num_hosted_vms; i++) {
+        if (server->hosted_vms[i] == vm) {
+            resources_add(&server->available, vm->type->required);
+            memmove(&server->hosted_vms[i], &server->hosted_vms[i + 1],
+                    (server->num_hosted_vms - i - 1) * sizeof(VM *));
+            server->num_hosted_vms--;
+            server->hosted_vms[server->num_hosted_vms] = NULL;
+            break;
+        }
+    }
+    free(vm);
+}
+
+void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id) {
+    if (dc == NULL){
+        return;
+    }
+
+    pthread_mutex_lock(&dc->lock);
+
+    for (size_t i = 0; i < dc->num_reservations; i++) {
+        if (dc->reservations[i].owner_client_id == client_id)
+            dc->reservations[i].owner_connected = 0;
+    }
+
+    size_t i = 0;
+    while (i < dc->num_reservations) {
+        Reservation *reservation = &dc->reservations[i];
+        if (reservation->owner_client_id != client_id ||
+            reservation->state != RES_STATE_PENDING) {
+            i++;
+            continue;
+        }
+
+        for (size_t j = 0; j < reservation->num_vms; j++) {
+            if (reservation->vms[j] != NULL) {
+                release_pending_vm(reservation->vms[j]);
+                reservation->vms[j] = NULL;
+            }
+        }
+
+        memmove(&dc->reservations[i], &dc->reservations[i + 1], (dc->num_reservations - i - 1) * sizeof(Reservation));
+        dc->num_reservations--;
+        memset(&dc->reservations[dc->num_reservations], 0, sizeof(Reservation));
+        
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+}
+
+/* Caller holds dc->lock. Keep only the VMs actually launched after failure. */
+static void handle_partial_execution(Reservation *res) {
+    if (res->running_vms == 0) {
+        res->start_time = (struct timespec){0};
+        res->timeout_stage = 0;
+        return;
+    }
+
+    size_t kept = 0;
+    size_t original_count = res->num_vms;
+    for (size_t i = 0; i < original_count; i++) {
+        VM *vm = res->vms[i];
+        if (vm->state == VM_STATE_RUNNING){
+          res->vms[kept++] = vm;
+        }
+        else{
+          release_pending_vm(vm);
+        }
+    }
+    for (size_t i = kept; i < original_count; i++){
+        res->vms[i] = NULL;
+    }
+    res->num_vms = kept;
+    res->state = RES_STATE_RUNNING;
+}
+
+
+int datacenter_execute(DataCenter *dc, const char *reservation_id) {
+    return datacenter_execute_for_client(dc, reservation_id, 0);
+}
+
+int datacenter_execute_for_client(DataCenter *dc, const char *reservation_id, unsigned int client_id) {
+    if (dc == NULL || reservation_id == NULL || reservation_id[0] == '\0' ||
+        strnlen(reservation_id, MAX_STRING_SIZE) == MAX_STRING_SIZE) {
+        return 1;
+    }
+
+    pthread_mutex_lock(&dc->lock);
+    Reservation *res = find_pending_reservation(dc, client_id, reservation_id);
+
+    if (!res || res->num_vms == 0) {
         pthread_mutex_unlock(&dc->lock);
         return 1;
     }
 
-    // Must be set before spawn_all_vms, otherwise might race with the waiting thread
-    res->running_vms = res->num_vms;
+    if (clock_gettime(CLOCK_MONOTONIC, &res->start_time) != 0) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+    res->timeout_stage = 1;
+
+    res->running_vms = 0;
     if (spawn_all_vms(dc, res) != 0) {
+        handle_partial_execution(res);
         pthread_mutex_unlock(&dc->lock);
         return 1;
     }
@@ -296,6 +390,71 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
 
     pthread_mutex_unlock(&dc->lock);
 
+    return 0;
+}
+
+int datacenter_snapshot_vms(DataCenter *dc, VMListEntry **entries, size_t *count) {
+    if (entries != NULL){
+      *entries = NULL;
+    }
+    if (count != NULL){
+      *count = 0;
+    }
+    if (dc == NULL || entries == NULL || count == NULL){
+      return 1;
+    }
+
+    if (pthread_mutex_lock(&dc->lock) != 0){
+      return 1;
+    }
+
+    size_t total = 0;
+    for (size_t i = 0; i < dc->num_servers; i++) {
+        if (dc->servers[i].num_hosted_vms > SIZE_MAX - total) {
+            pthread_mutex_unlock(&dc->lock);
+            return 1;
+        }
+        total += dc->servers[i].num_hosted_vms;
+    }
+
+    if (total == 0) {
+        pthread_mutex_unlock(&dc->lock);
+        return 0;
+    }
+
+    if (total > SIZE_MAX / sizeof(VMListEntry)) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+
+    VMListEntry *snapshot = calloc(total, sizeof(*snapshot));
+    if (snapshot == NULL) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+
+    size_t index = 0;
+    for (size_t i = 0; i < dc->num_servers; i++) {
+        Server *server = &dc->servers[i];
+        for (size_t j = 0; j < server->num_hosted_vms; j++) {
+            VM *vm = server->hosted_vms[j];
+            VMListEntry *entry = &snapshot[index++];
+
+            memcpy(entry->vm_id, vm->id, sizeof(entry->vm_id));
+            entry->vm_id[sizeof(entry->vm_id) - 1] = '\0';
+
+            memcpy(entry->vm_type_id, vm->type->id, sizeof(entry->vm_type_id));
+            entry->vm_type_id[sizeof(entry->vm_type_id) - 1] = '\0';
+            
+            entry->client_id = vm->client_id;
+            entry->server_id = server->id;
+            entry->vm_state = (char)vm->state;
+        }
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+    *entries = snapshot;
+    *count = total;
     return 0;
 }
 

@@ -267,11 +267,11 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation){
 }
 
 
-Reservation *find_pending_reservation(DataCenter *dc, const char *reservation_id) {
+Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id, const char *reservation_id) {
 	Reservation *res = NULL;
 
 	for (size_t i = 0; i < dc->num_reservations; i++) {
-		if (strcmp(dc->reservations[i].id, reservation_id) == 0) {
+		if (strcmp(dc->reservations[i].id, reservation_id) == 0 && dc->reservations[i].owner_client_id == client_id) {
 			res = &dc->reservations[i];
 			break;
 		}
@@ -291,7 +291,10 @@ Reservation *find_pending_reservation(DataCenter *dc, const char *reservation_id
 }
 
 void vm_destroy(DataCenter *dc, pid_t term_vm) {
-	VM * vm_to_destroy = NULL;
+
+	if (dc == NULL || term_vm <= 0){
+		return;
+	}
 
 	pthread_mutex_lock(&dc->lock);
 
@@ -301,52 +304,49 @@ void vm_destroy(DataCenter *dc, pid_t term_vm) {
 		for(size_t k = 0; k < reservation->num_vms; k++) {
 			VM *vm = reservation->vms[k];
 
-			if(vm == NULL || vm->pid != term_vm)
+			if(vm == NULL || vm->pid != term_vm){
 				continue;
-
-			vm_to_destroy = vm;
+			}
 
 			char vm_dir[MAX_PATH_SIZE];
-			int written = snprintf(vm_dir, sizeof(vm_dir), "%s/%s/%s",
-			                       CLOUDIST_ROOT, reservation->id, vm->id);
+			int written = snprintf(vm_dir, sizeof(vm_dir), "%s/%u/%s/%s",
+			                       CLOUDIST_ROOT, reservation->owner_client_id, reservation->id, vm->id);
 
-			if (written > 0 && (size_t)written < sizeof(vm_dir))
+			if (written > 0 && (size_t)written < sizeof(vm_dir)){
 				remove_dir_recursive(vm_dir);
+			}
+
+			Server *server = vm->server;
+			resources_add(&server->available, vm->type->required);
+
+			for (size_t j = 0; j < server->num_hosted_vms; j++) {
+				if (server->hosted_vms[j] == vm) {
+					memmove(&server->hosted_vms[j],
+					        &server->hosted_vms[j + 1],
+					        (server->num_hosted_vms - j - 1) * sizeof(VM *));
+
+					server->num_hosted_vms--;
+
+					server->hosted_vms[server->num_hosted_vms] = NULL;
+					break;
+				}
+			}
 
 			reservation->vms[k] = NULL;
 			reservation->running_vms--;
 
-			if(reservation->running_vms == 0)
+			free(vm);
+
+			if(reservation->running_vms == 0){
 				reservation_destroy(dc, reservation);
+			}
+			//found VM
+			pthread_mutex_unlock(&dc->lock);
+			return;
 		}
 	}
-
-	if (vm_to_destroy == NULL) {
-		pthread_mutex_unlock(&dc->lock);
-		return;
-	}
-
-	Server *server = vm_to_destroy->server;
-
-	// Return the VM resources back to the hosting server.
-	resources_add(&server->available, vm_to_destroy->type->required);
-
-	// Remove the VM from the server's hosted VM list.
-	for (size_t j = 0; j < server->num_hosted_vms; j++) {
-		if (server->hosted_vms[j] == vm_to_destroy) {
-			// Shift the remaining VMs one position to the left.
-			memmove(&server->hosted_vms[j],
-							&server->hosted_vms[j + 1],
-							(server->num_hosted_vms - j - 1) * sizeof(VM *));
-
-			server->num_hosted_vms--;
-			break;
-		}
-	}
-
+	// VM not found
 	pthread_mutex_unlock(&dc->lock);
-
-	free(vm_to_destroy);
 }
 
 void reservation_destroy(DataCenter *dc, Reservation *reservation) {
@@ -365,8 +365,8 @@ void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 		return;
 
 	char res_dir[MAX_PATH_SIZE];
-	int written = snprintf(res_dir, sizeof(res_dir), "%s/%s",
-	                       CLOUDIST_ROOT, reservation->id);
+	int written = snprintf(res_dir, sizeof(res_dir), "%s/%u/%s",
+	                       CLOUDIST_ROOT, reservation->owner_client_id, reservation->id);
 
 	if (written > 0 && (size_t)written < sizeof(res_dir))
 		rmdir(res_dir);
@@ -389,19 +389,24 @@ static int make_dir(const char *path) {
 	return 0;
 }
 
-int vm_prepare_directory(const char *reservation_id, VM *vm, char *vm_dir, size_t size) {
+int vm_prepare_directory(unsigned int client_id, const char *reservation_id, VM *vm, char *vm_dir, size_t size) {
+	char client_dir[MAX_PATH_SIZE];
 	char res_dir[MAX_PATH_SIZE];
 	char input_folder[MAX_PATH_SIZE];
 
+	int client_written = snprintf(client_dir, sizeof(client_dir),
+                              "%s/%u", CLOUDIST_ROOT, client_id);
+
 	int res_written = snprintf(res_dir, sizeof(res_dir), "%s/%s",
-	                           CLOUDIST_ROOT, reservation_id);
+	                            client_dir, reservation_id);
 
-	int vm_written = snprintf(vm_dir, size, "%s/%s/%s",
-	                          CLOUDIST_ROOT, reservation_id, vm->id);
+	int vm_written = snprintf(vm_dir, size, "%s/%s",
+	                          res_dir, vm->id);
 
-	if (res_written < 0 || (size_t)res_written >= sizeof(res_dir) ||
-	    vm_written < 0 || (size_t)vm_written >= size) {
-		fprintf(stderr, "VM directory path too long for VM %s.\n", vm->id);
+	if (client_written < 0 || (size_t)client_written >= sizeof(client_dir) ||
+		    res_written < 0 || (size_t)res_written >= sizeof(res_dir) ||
+		    vm_written < 0 || (size_t)vm_written >= size) {
+		fprintf(stderr, "VM directory path too long.\n");
 		return 1;
 	}
 
@@ -410,9 +415,9 @@ int vm_prepare_directory(const char *reservation_id, VM *vm, char *vm_dir, size_
 		return 1;
 	}
 
-	// copy_dir_recursive only creates the last component, so the two parents
+	// copy_dir_recursive only creates the last component, so the three parents
 	// have to exist first.
-	if (make_dir(CLOUDIST_ROOT) != 0 || make_dir(res_dir) != 0)
+	if (make_dir(CLOUDIST_ROOT) != 0 || make_dir(client_dir) != 0 || make_dir(res_dir) != 0)
 		return 1;
 
 	// Replicates the whole input tree into the VM's own folder.
@@ -442,40 +447,36 @@ static long vm_cpu_limit(DataCenter *dc, VMType *type) {
 	return rounded;
 }
 
-void spawn_vm_child(DataCenter *dc, VM *vm, const char *vm_dir) {
+void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path, const char *cpu_limit_str) {
 	// RAM
 	struct rlimit mem_limit;
 	rlim_t ram_bytes = (rlim_t)vm->type->required.ram * 1024 * 1024 * 1024;
 	mem_limit.rlim_cur = ram_bytes;
 	mem_limit.rlim_max = ram_bytes;
+	
 	if (setrlimit(RLIMIT_AS, &mem_limit) != 0) {
-		perror("Failed to set RAM limit");
-	}
-
-	char cpu_limit_str[32];
-	snprintf(cpu_limit_str, sizeof(cpu_limit_str), "%ld", vm_cpu_limit(dc, vm->type));
-
-	char exec_path[MAX_PATH_SIZE];
-
-	if (absolute_path(vm->type->exec_path, exec_path, MAX_PATH_SIZE) != 0) {
-	    fprintf(stderr, "Failure to retrieve executable's absolute path\n");
+		const char message[] = "Failed to set RAM limit.\n";
+		write(STDERR_FILENO, message, sizeof(message) - 1);
 		_exit(1);
 	}
 
 	if (chdir(vm_dir) != 0) {
-        perror("Failure to change directory to VM folder");
+		const char message[] = "Failure to change directory to VM folder.\n";
+		write(STDERR_FILENO, message, sizeof(message) - 1);
         _exit(1);
     }
 
 	int null_fd = open("/dev/null", O_WRONLY);
 	if(null_fd == -1) {
-		fprintf(stderr, "Failure to open /dev/null\n");
+		const char message[] = "Failure to open /dev/null.\n";
+		write(STDERR_FILENO, message, sizeof(message) - 1);
 		_exit(1);
 	}
 
 	close(STDOUT_FILENO);
 	if(dup2(null_fd, STDOUT_FILENO) == -1) {
-		fprintf(stderr, "Failure to redirect child stdout to /dev/null\n");
+		const char message[] = "Failure to redirect child stdout to /dev/null.\n";
+		write(STDERR_FILENO, message, sizeof(message) - 1);
 		_exit(1);
 	}
 	close(null_fd);
@@ -489,7 +490,8 @@ void spawn_vm_child(DataCenter *dc, VM *vm, const char *vm_dir) {
 					exec_path,
 					NULL);
 	// failed to exec
-	fprintf(stderr, "Failed to exec for VM %s.\n", vm->id);
+	const char message[] = "Failed to execute VM.\n";
+	write(STDERR_FILENO, message, sizeof(message) - 1);
 	_exit(1);
 }
 
@@ -499,9 +501,18 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 
 		char vm_dir[MAX_PATH_SIZE];
 
-		if (vm_prepare_directory(res->id, vm, vm_dir, sizeof(vm_dir)) != 0) {
+		if (vm_prepare_directory(res->owner_client_id, res->id, vm, vm_dir, sizeof(vm_dir)) != 0) {
 				fprintf(stderr, "Failed to prepare directory for VM %s.\n", vm->id);
 				return 1;
+		}
+
+		char cpu_limit_str[32];
+		snprintf(cpu_limit_str, sizeof(cpu_limit_str),"%ld", vm_cpu_limit(dc, vm->type));
+
+		char exec_path[MAX_PATH_SIZE];
+		if (absolute_path(vm->type->exec_path, exec_path, sizeof(exec_path)) != 0) {
+			fprintf(stderr, "Failure to retrieve executable's absolute path\n");
+			return 1;
 		}
 
 		pid_t pid = fork();
@@ -509,10 +520,11 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 				fprintf(stderr, "Failed to fork for VM %s.\n", vm->id);
 				return 1;
 		} else if (pid == 0) {
-				spawn_vm_child(dc, vm, vm_dir); // does not return
+				spawn_vm_child(vm, vm_dir, exec_path, cpu_limit_str); // does not return
 		} else {
 				vm->pid = pid;
 				vm->state = VM_STATE_RUNNING;
+				res->running_vms++;
 		}
 	}
 
