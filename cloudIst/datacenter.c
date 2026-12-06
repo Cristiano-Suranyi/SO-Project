@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdint.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -37,30 +38,34 @@ void * datacenter_vm_wait_thread(void *arg) {
   DataCenter *dc = (DataCenter *) arg;
 
   while (1) {
-    // Read running under the same lock used when shutdown changes it.
+    // Keep the child PID valid while RUN can still use it.
     pthread_mutex_lock(&dc->lock);
-    int should_stop = !dc->running;
-    pthread_mutex_unlock(&dc->lock);
-
-    if (should_stop)
+    if (!dc->running) {
+      pthread_mutex_unlock(&dc->lock);
       break;
+    }
 
     int wstatus = 0;
     pid_t term_pid = waitpid(-1, &wstatus, WNOHANG);
 
     if (term_pid > 0) {
         vm_destroy(dc, term_pid);
+        pthread_mutex_unlock(&dc->lock);
         continue;
     }
-    if (term_pid == -1 && errno == EINTR)
+    if (term_pid == -1 && errno == EINTR) {
+        pthread_mutex_unlock(&dc->lock);
         continue;
+    }
 
     if (term_pid == 0 || (term_pid == -1 && errno == ECHILD)) {
-        pthread_mutex_lock(&dc->lock);
         cleanup_finished_vms(dc);
         pthread_mutex_unlock(&dc->lock);
         sleep(1);
     } else {
+        int wait_error = errno;
+        pthread_mutex_unlock(&dc->lock);
+        errno = wait_error;
         perror("Failed to wait for VM");
         sleep(1);
     }
@@ -73,6 +78,10 @@ void * datacenter_vm_wait_thread(void *arg) {
     i--;
     wait_for_all_vms(dc, &dc->reservations[i]);
   }
+
+  pthread_mutex_lock(&dc->lock);
+  cleanup_finished_vms(dc);
+  pthread_mutex_unlock(&dc->lock);
 
   return NULL;
 }
@@ -311,30 +320,36 @@ void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id) {
     pthread_mutex_unlock(&dc->lock);
 }
 
-/* Caller holds dc->lock. Keep only the VMs actually launched after failure. */
+/* Caller holds dc->lock. The reaper cleans up any children we started. */
 static void handle_partial_execution(Reservation *res) {
+    res->start_time = (struct timespec){0};
+    res->timeout_stage = 0;
     if (res->running_vms == 0) {
-        res->start_time = (struct timespec){0};
-        res->timeout_stage = 0;
         return;
     }
 
-    size_t kept = 0;
-    size_t original_count = res->num_vms;
-    for (size_t i = 0; i < original_count; i++) {
-        VM *vm = res->vms[i];
-        if (vm->state == VM_STATE_RUNNING){
-          res->vms[kept++] = vm;
-        }
-        else{
-          release_vm(res, i);
-        }
-    }
-    for (size_t i = kept; i < original_count; i++){
-        res->vms[i] = NULL;
-    }
-    res->num_vms = kept;
     res->state = RES_STATE_RUNNING;
+    for (size_t i = 0; i < res->num_vms; i++) {
+        VM *vm = res->vms[i];
+        if (vm->pid == 0) {
+            release_vm(res, i);
+            continue;
+        }
+
+        if (vm->pgid == 0) {
+            if (kill(vm->pid, SIGKILL) == -1 && errno != ESRCH) {
+                perror("Failed to stop VM after RUN error");
+            }
+
+            // The child may have created its group just before it was stopped.
+            if (getpgid(vm->pid) == vm->pid) {
+                vm->pgid = vm->pid;
+            }
+        }
+        if (vm->pgid > 1 && kill(-vm->pgid, SIGKILL) == -1 && errno != ESRCH) {
+            perror("Failed to stop VM group after RUN error");
+        }
+    }
 }
 
 

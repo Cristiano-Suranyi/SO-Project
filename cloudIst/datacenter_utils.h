@@ -69,13 +69,11 @@ void release_vm(Reservation *reservation, size_t vm_index);
 void cleanup_finished_vms(DataCenter *dc);
 
 /**
- * Cleans up a VM after its child process has been reaped. Takes dc->lock,
- * removes the VM directory and both VM references, returns resources and
- * frees the VM. Removes the reservation when its running_vms reaches zero.
- * A null Data Center, nonpositive PID or unknown PID has no effect.
+ * Marks the child as reaped under dc->lock, held by the caller.
+ * cleanup_finished_vms releases the VM when its process group is gone.
  *
  * @param dc Initialized Data Center containing the VM.
- * @param term_vm Positive PID returned by waitpid, not a pending VM's PID zero.
+ * @param term_vm Positive PID returned by waitpid.
  */
 void vm_destroy(DataCenter *dc, pid_t term_vm);
 
@@ -136,14 +134,13 @@ void spawn_vm_child(VM *vm, const char *vm_dir,
  * @param res Pointer to the Reservation whose VMs should be spawned.
  *
  * @return 0 on success.
- * @return 1 if directory preparation, path resolution or fork fails.
+ * @return 1 on preparation, fork or process group failure.
  */
 int spawn_all_vms(DataCenter *dc, Reservation *res);
 
 /**
- * Blocks until every running VM's process has exited, then destroys it using
- * vm_destroy(). The Reservation itself is embedded in DataCenter and is not
- * freed directly here, but vm_destroy may remove and compact its record.
+ * Waits for the reservation's remaining direct children during shutdown.
+ * Uses vm_destroy() to record each collected child.
  *
  * @param dc Pointer to the Data Center containing the reservation.
  * @param res Pointer to the Reservation whose VMs should be waited on.

@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <signal.h>
 
+/* Caller must hold dc->lock. */
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
 	for(size_t i = 0; i < dc->num_vm_types; i++){
 		if(strncmp(type_id, dc->vm_types[i].id, MAX_STRING_SIZE) == 0){
@@ -23,6 +24,7 @@ VMType *VMType_exists(DataCenter *dc, const char* type_id){
 
 /**
  * Checks if a reservation with the given id already exists in the Data Center.
+ * Caller must hold dc->lock.
  * 
  * @param dc Pointer to Data Center.
  * @param reservation_id Id of the reservation being checked.
@@ -47,6 +49,7 @@ static int reservation_exists(DataCenter *dc, const char* reservation_id, unsign
 #include <pthread.h>
 #include <math.h>
 
+/* Caller must hold dc->lock. */
 static int reservation_validate_locked(DataCenter *dc, Reservation *reservation) {
 
 	if (dc == NULL || reservation == NULL || reservation->items_count == 0 || reservation->items_count > MAX_RESERVATIONS_ITEMS) {
@@ -132,10 +135,7 @@ int reservation_validate(DataCenter *dc, Reservation *reservation) {
     return result;
 }
 
-/* 
- * Must hold reservation_lock and all corresponding server locks before calling 
- *
-*/
+/* Caller must hold dc->lock. */
 static int reservation_apply(DataCenter *dc, Reservation *reservation){
 	VM ** new_vms;
 	size_t vm_count = 0;
@@ -199,6 +199,7 @@ static int reservation_apply(DataCenter *dc, Reservation *reservation){
 }
 
 
+/* Caller must hold dc->lock. */
 static int reservation_try_apply_locked(DataCenter *dc, Reservation *reservation) {
 	Resources available_resourcers[dc->num_servers];
 	size_t saved_num_hosted_vms[dc->num_servers];
@@ -268,6 +269,7 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation){
 }
 
 
+/* Caller must hold dc->lock. */
 Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id, const char *reservation_id) {
 	Reservation *res = NULL;
 
@@ -291,6 +293,7 @@ Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id, co
 	return res;
 }
 
+/* Caller must hold dc->lock. */
 void release_vm(Reservation *reservation, size_t vm_index) {
 	VM *vm = reservation->vms[vm_index];
 	if (vm == NULL)
@@ -335,6 +338,7 @@ static bool reservation_try_finalize(DataCenter *dc, Reservation *reservation) {
     return true;
 }
 
+/* Caller must hold dc->lock. */
 void cleanup_finished_vms(DataCenter *dc) {
     size_t i = 0;
 
@@ -345,11 +349,12 @@ void cleanup_finished_vms(DataCenter *dc) {
             VM *vm = reservation->vms[j];
 
             if (vm == NULL || vm->state != VM_STATE_RUNNING ||
-                vm->pid != 0 || vm->pgid <= 1) {
+                vm->pid != 0) {
                 continue;
             }
 
-            if (kill(-vm->pgid, 0) != -1 || errno != ESRCH) {
+            // A reaped child with no group is ready to be freed.
+            if (vm->pgid > 1 && (kill(-vm->pgid, 0) != -1 || errno != ESRCH)) {
                 continue;
             }
 
@@ -371,13 +376,12 @@ void cleanup_finished_vms(DataCenter *dc) {
     }
 }
 
+/* Caller must hold dc->lock. */
 void vm_destroy(DataCenter *dc, pid_t term_vm) {
 
 	if (dc == NULL || term_vm <= 0){
 		return;
 	}
-
-	pthread_mutex_lock(&dc->lock);
 
 	for(size_t i = 0; i < dc->num_reservations; i++) {
 		Reservation *reservation = &dc->reservations[i];
@@ -391,15 +395,12 @@ void vm_destroy(DataCenter *dc, pid_t term_vm) {
 			vm->pid = 0;
 			reservation->running_vms--;
 
-			//found VM
-			pthread_mutex_unlock(&dc->lock);
 			return;
 		}
 	}
-	// VM not found
-	pthread_mutex_unlock(&dc->lock);
 }
 
+/* Caller must hold dc->lock. */
 void reservation_destroy(DataCenter *dc, Reservation *reservation) {
 	if(reservation->running_vms != 0)
 		return;
@@ -474,6 +475,7 @@ int vm_prepare_directory(unsigned int client_id, const char *reservation_id, VM 
 	// Replicates the whole input tree into the VM's own folder.
 	if (copy_dir_recursive(input_folder, vm_dir) != 0) {
 		fprintf(stderr, "Failed to replicate inputs for VM %s.\n", vm->id);
+		remove_dir_recursive(vm_dir);
 		return 1;
 	}
 
@@ -546,6 +548,7 @@ void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path, const cha
 	_exit(1);
 }
 
+/* Caller must hold dc->lock. */
 int spawn_all_vms(DataCenter *dc, Reservation *res) {
 	for (size_t i = 0; i < res->num_vms; i++) {
 		VM *vm = res->vms[i];
@@ -563,12 +566,14 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 		char exec_path[MAX_PATH_SIZE];
 		if (absolute_path(vm->type->exec_path, exec_path, sizeof(exec_path)) != 0) {
 			fprintf(stderr, "Failure to retrieve executable's absolute path\n");
+			remove_dir_recursive(vm_dir);
 			return 1;
 		}
 
 		pid_t pid = fork();
 		if (pid < 0) {
 				fprintf(stderr, "Failed to fork for VM %s.\n", vm->id);
+				remove_dir_recursive(vm_dir);
 				return 1;
 		} else if (pid == 0) {
 				if (setpgid(0, 0) == -1) {
@@ -584,7 +589,7 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 
 				if (setpgid(pid, pid) != 0 && getpgid(pid) != pid) {
 					fprintf(stderr, "Failed to confirm process group for VM %s.\n", vm->id);
-    				return 1;
+					return 1;
 				}
 				vm->pgid = pid;
 		}
@@ -598,20 +603,24 @@ void wait_for_all_vms(DataCenter *dc, Reservation *reservation) {
 	size_t running_vms = reservation->running_vms;
 	for (size_t i = 0; i < num_vms && running_vms > 0; i++) {
 		VM *vm = reservation->vms[i];
-		if (vm == NULL || vm->state != VM_STATE_RUNNING)
+		if (vm == NULL || vm->state != VM_STATE_RUNNING || vm->pid == 0)
 			continue;
 
 		pid_t vm_pid = vm->pid;
 		int status;
 		pid_t result;
-		result = waitpid(vm_pid, &status, 0);
+		do {
+			result = waitpid(vm_pid, &status, 0);
+		} while (result == -1 && errno == EINTR);
 
 		if (result == -1) {
 			perror("waitpid failed");
 			continue;
 		}
 
+		pthread_mutex_lock(&dc->lock);
 		vm_destroy(dc, vm_pid);
+		pthread_mutex_unlock(&dc->lock);
 		running_vms--;
 	}
 }
