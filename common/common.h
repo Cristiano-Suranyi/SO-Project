@@ -33,6 +33,7 @@ typedef struct VM {
   VMType *type;   // VM type.
   Server *server; // Server where the VM is placed.
   pid_t pid;      // PID of executable file.
+  pid_t pgid;     // Process group ID.
   VMState state;  // State of the VM.
   int client_id;  //TODO use this in the List operation
 } VM;

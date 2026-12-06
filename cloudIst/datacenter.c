@@ -46,20 +46,23 @@ void * datacenter_vm_wait_thread(void *arg) {
       break;
 
     int wstatus = 0;
-    pid_t term_pid = waitpid(-1, &wstatus, 0);
-
-    if (term_pid == -1 && errno == EINTR)
-      continue;
+    pid_t term_pid = waitpid(-1, &wstatus, WNOHANG);
 
     if (term_pid > 0) {
-      vm_destroy(dc, term_pid);
-    } else if (errno == ECHILD) {
-      // No child is available; pause to avoid spinning while the waiter is idle.
-      // There's a better way to do this, but it requires more complex synchronization.
-      sleep(1);
+        vm_destroy(dc, term_pid);
+        continue;
+    }
+    if (term_pid == -1 && errno == EINTR)
+        continue;
+
+    if (term_pid == 0 || (term_pid == -1 && errno == ECHILD)) {
+        pthread_mutex_lock(&dc->lock);
+        cleanup_finished_vms(dc);
+        pthread_mutex_unlock(&dc->lock);
+        sleep(1);
     } else {
-      perror("Failed to wait for VM");
-      sleep(1);
+        perror("Failed to wait for VM");
+        sleep(1);
     }
   }
 
@@ -274,23 +277,6 @@ int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned
     return reservation_try_apply(dc, &reservation);
 }
 
-// Caller holds dc->lock.
-static void release_pending_vm(VM *vm) {
-    Server *server = vm->server;
-
-    for (size_t i = 0; i < server->num_hosted_vms; i++) {
-        if (server->hosted_vms[i] == vm) {
-            resources_add(&server->available, vm->type->required);
-            memmove(&server->hosted_vms[i], &server->hosted_vms[i + 1],
-                    (server->num_hosted_vms - i - 1) * sizeof(VM *));
-            server->num_hosted_vms--;
-            server->hosted_vms[server->num_hosted_vms] = NULL;
-            break;
-        }
-    }
-    free(vm);
-}
-
 void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id) {
     if (dc == NULL){
         return;
@@ -313,10 +299,7 @@ void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id) {
         }
 
         for (size_t j = 0; j < reservation->num_vms; j++) {
-            if (reservation->vms[j] != NULL) {
-                release_pending_vm(reservation->vms[j]);
-                reservation->vms[j] = NULL;
-            }
+            release_vm(reservation, j);
         }
 
         memmove(&dc->reservations[i], &dc->reservations[i + 1], (dc->num_reservations - i - 1) * sizeof(Reservation));
@@ -344,7 +327,7 @@ static void handle_partial_execution(Reservation *res) {
           res->vms[kept++] = vm;
         }
         else{
-          release_pending_vm(vm);
+          release_vm(res, i);
         }
     }
     for (size_t i = kept; i < original_count; i++){

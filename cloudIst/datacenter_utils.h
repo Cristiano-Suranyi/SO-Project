@@ -53,6 +53,22 @@ Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id,
                                       const char *reservation_id);
 
 /**
+ * Removes the VM from both arrays, returns its resources and frees it.
+ * The caller must hold dc->lock and ensure that the VM can be released.
+ * An empty slot has no effect.
+ *
+ * @param reservation Reservation containing the VM.
+ * @param vm_index Index within reservation->vms.
+ */
+void release_vm(Reservation *reservation, size_t vm_index);
+
+/**
+ * Releases VMs whose direct child was reaped and whose process group is gone.
+ * The caller must hold dc->lock. Reservation records are kept for finalization.
+ */
+void cleanup_finished_vms(DataCenter *dc);
+
+/**
  * Cleans up a VM after its child process has been reaped. Takes dc->lock,
  * removes the VM directory and both VM references, returns resources and
  * frees the VM. Removes the reservation when its running_vms reaches zero.

@@ -9,6 +9,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <signal.h>
 
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
 	for(size_t i = 0; i < dc->num_vm_types; i++){
@@ -290,6 +291,86 @@ Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id, co
 	return res;
 }
 
+void release_vm(Reservation *reservation, size_t vm_index) {
+	VM *vm = reservation->vms[vm_index];
+	if (vm == NULL)
+		return;
+
+	Server *server = vm->server;
+	for (size_t i = 0; i < server->num_hosted_vms; i++) {
+		if (server->hosted_vms[i] == vm) {
+			resources_add(&server->available, vm->type->required);
+			memmove(&server->hosted_vms[i], &server->hosted_vms[i + 1],
+			        (server->num_hosted_vms - i - 1) * sizeof(VM *));
+			server->num_hosted_vms--;
+			server->hosted_vms[server->num_hosted_vms] = NULL;
+			break;
+		}
+	}
+
+	reservation->vms[vm_index] = NULL;
+	free(vm);
+}
+
+
+/* Caller holds dc->lock. Returns true if the reservation was removed. */
+static bool reservation_try_finalize(DataCenter *dc, Reservation *reservation) {
+    if (reservation->state == RES_STATE_PENDING ||
+        reservation->running_vms != 0) {
+        return false;
+    }
+
+    if (reservation->timeout_stage >= 2 &&
+        !reservation->timeout_notification_resolved) {
+        return false;
+    }
+
+    for (size_t i = 0; i < reservation->num_vms; i++) {
+        if (reservation->vms[i] != NULL) {
+            return false;
+        }
+    }
+
+    reservation_destroy(dc, reservation);
+    return true;
+}
+
+void cleanup_finished_vms(DataCenter *dc) {
+    size_t i = 0;
+
+    while (i < dc->num_reservations) {
+        Reservation *reservation = &dc->reservations[i];
+
+        for (size_t j = 0; j < reservation->num_vms; j++) {
+            VM *vm = reservation->vms[j];
+
+            if (vm == NULL || vm->state != VM_STATE_RUNNING ||
+                vm->pid != 0 || vm->pgid <= 1) {
+                continue;
+            }
+
+            if (kill(-vm->pgid, 0) != -1 || errno != ESRCH) {
+                continue;
+            }
+
+            char vm_dir[MAX_PATH_SIZE];
+            int written = snprintf(vm_dir, sizeof(vm_dir), "%s/%u/%s/%s",
+                                   CLOUDIST_ROOT, reservation->owner_client_id,
+                                   reservation->id, vm->id);
+
+            if (written > 0 && (size_t)written < sizeof(vm_dir)) {
+                remove_dir_recursive(vm_dir);
+            }
+
+            release_vm(reservation, j);
+        }
+
+        if (!reservation_try_finalize(dc, reservation)) {
+            i++;
+        }
+    }
+}
+
 void vm_destroy(DataCenter *dc, pid_t term_vm) {
 
 	if (dc == NULL || term_vm <= 0){
@@ -307,39 +388,9 @@ void vm_destroy(DataCenter *dc, pid_t term_vm) {
 			if(vm == NULL || vm->pid != term_vm){
 				continue;
 			}
-
-			char vm_dir[MAX_PATH_SIZE];
-			int written = snprintf(vm_dir, sizeof(vm_dir), "%s/%u/%s/%s",
-			                       CLOUDIST_ROOT, reservation->owner_client_id, reservation->id, vm->id);
-
-			if (written > 0 && (size_t)written < sizeof(vm_dir)){
-				remove_dir_recursive(vm_dir);
-			}
-
-			Server *server = vm->server;
-			resources_add(&server->available, vm->type->required);
-
-			for (size_t j = 0; j < server->num_hosted_vms; j++) {
-				if (server->hosted_vms[j] == vm) {
-					memmove(&server->hosted_vms[j],
-					        &server->hosted_vms[j + 1],
-					        (server->num_hosted_vms - j - 1) * sizeof(VM *));
-
-					server->num_hosted_vms--;
-
-					server->hosted_vms[server->num_hosted_vms] = NULL;
-					break;
-				}
-			}
-
-			reservation->vms[k] = NULL;
+			vm->pid = 0;
 			reservation->running_vms--;
 
-			free(vm);
-
-			if(reservation->running_vms == 0){
-				reservation_destroy(dc, reservation);
-			}
 			//found VM
 			pthread_mutex_unlock(&dc->lock);
 			return;
@@ -520,11 +571,22 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 				fprintf(stderr, "Failed to fork for VM %s.\n", vm->id);
 				return 1;
 		} else if (pid == 0) {
+				if (setpgid(0, 0) == -1) {
+					const char message[] = "Failed to create VM process group.\n";
+					write(STDERR_FILENO, message, sizeof(message) - 1);
+					_exit(1);
+				}
 				spawn_vm_child(vm, vm_dir, exec_path, cpu_limit_str); // does not return
 		} else {
 				vm->pid = pid;
 				vm->state = VM_STATE_RUNNING;
 				res->running_vms++;
+
+				if (setpgid(pid, pid) != 0 && getpgid(pid) != pid) {
+					fprintf(stderr, "Failed to confirm process group for VM %s.\n", vm->id);
+    				return 1;
+				}
+				vm->pgid = pid;
 		}
 	}
 
