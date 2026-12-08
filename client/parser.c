@@ -157,7 +157,7 @@ static int read_size_t(int fd, size_t *value, char *delimiter) {
  * @return 0 on success.
  * @return -1 if no valid floating-point value could be read.
  */
-static int read_double(int fd, double *value, char *delimiter){
+static int read_double(int fd, double *value, char *delimiter) {
   char buffer[64];
 
   if (read_string(fd, buffer, sizeof(buffer), delimiter) != 0)
@@ -165,7 +165,6 @@ static int read_double(int fd, double *value, char *delimiter){
 
   errno = 0;
   char *endptr;
-
   *value = strtod(buffer, &endptr);
 
   if (errno != 0 || *endptr != '\0')
@@ -349,30 +348,24 @@ int parse_define(int fd, VMType *vm){
   // Parse VM id.
   if(read_string(fd, tmp.id, MAX_STRING_SIZE, &delimiter) != 0 || delimiter != ' '){
     cleanup(fd, delimiter);
-    printf("1\n");
     return 1;
   }
 
   // Parse input folder.
   if(read_string(fd, tmp.input_folder, MAX_PATH_SIZE, &delimiter) != 0 || delimiter != ' '){
     cleanup(fd, delimiter);
-    printf("2\n");
     return 1;
   }
 
   // Parse executable file.
   if(read_string(fd, tmp.exec_path, MAX_PATH_SIZE, &delimiter) != 0 || delimiter != ' '){
     cleanup(fd, delimiter);
-    printf("3\n");
     return 1;
   }
 
   // Parse VM resourcws.
   if(parse_resources(fd, &tmp.required, &delimiter) != 0 || (delimiter != '\n' && delimiter != '\0')) {
     cleanup(fd, delimiter);
-    printf("4\n");
-    printf("%c vm_type id: %s; input_folder: %s; exec_path: %s; ram=%zu disk=%zu cpu=%f", 
-        delimiter, tmp.id, tmp.input_folder, tmp.exec_path, tmp.required.ram, tmp.required.disk, tmp.required.cpu);
     return 1;
   }
 
@@ -389,6 +382,14 @@ size_t parse_reserve(int fd, Reservation *reservation, size_t max_pairs){
     cleanup(fd, delimiter);
     return 0;
   }
+
+  // Parse timeout (in seconds)
+  size_t timeout;
+  if(read_size_t(fd, &timeout, &delimiter) != 0 || delimiter != ' ' || timeout > UINT_MAX){
+    cleanup(fd, delimiter);
+    return 0;
+  }
+  tmp.timeout_seconds = (unsigned int) timeout;
 
   // Parse VM type and Number of VMs being reserved pairs.
   tmp.items_count = 0;
@@ -496,7 +497,7 @@ void parse_cmd(int fd, ParsedCommand* cmd) {
         " > D <TIPO_VM> <DIR_INPUTS> <CAMINHO_EXEC> <RAM> <DISCO> <VCPU>\n"
         "    Define a VM type and its required resources.\n"
         "\n"
-        " > R <ID_RESERVA> [<TIPO_VM> <QTD> <ID_SERVIDOR>]+\n"
+        " > R <ID_RESERVA> <TIMEOUT> [<TIPO_VM> <QTD> <ID_SERVIDOR>]+\n"
         "    Reserve one or more VMs on the specified servers.\n"    
         "\n"
         " > A <ID_RESERVA>\n"
