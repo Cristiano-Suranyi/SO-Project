@@ -36,6 +36,7 @@ void datacenter_printf(const char *format, ...) {
 
 void * datacenter_vm_wait_thread(void *arg) {
   DataCenter *dc = (DataCenter *) arg;
+  struct timespec interval = {0, 100000000L};
 
   while (1) {
     // Keep the child PID valid while RUN can still use it.
@@ -60,8 +61,12 @@ void * datacenter_vm_wait_thread(void *arg) {
 
     if (term_pid == 0 || (term_pid == -1 && errno == ECHILD)) {
         cleanup_finished_vms(dc);
+        if (dc->waiter_check_requested) {
+            dc->waiter_check_requested = 0;
+            pthread_cond_signal(&dc->waiter_cond);
+        }
         pthread_mutex_unlock(&dc->lock);
-        sleep(1);
+        nanosleep(&interval, NULL);
     } else {
         int wait_error = errno;
         pthread_mutex_unlock(&dc->lock);
@@ -86,6 +91,118 @@ void * datacenter_vm_wait_thread(void *arg) {
   return NULL;
 }
 
+static void *datacenter_timeout_thread(void *arg) {
+  DataCenter *dc = arg;
+  struct timespec interval = {0, 100000000L};
+
+  while (1) {
+    pthread_mutex_lock(&dc->lock);
+    if (!dc->running) {
+      pthread_mutex_unlock(&dc->lock);
+      return NULL;
+    }
+
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+      int waiter_checked = 0;
+      size_t i = 0;
+      while (i < dc->num_reservations) {
+        Reservation *res = &dc->reservations[i];
+        i++;
+
+        int notify_client = (res->timeout_stage == 3);
+        if (res->timeout_stage == 2) {
+          notify_client = 1;
+          for (size_t j = 0; j < res->num_vms; j++) {
+            if (res->vms[j] != NULL) {
+              notify_client = 0;
+              break;
+            }
+          }
+        }
+
+        if (!notify_client) {
+          struct timespec deadline;
+          int signal_to_send;
+
+          if (res->timeout_stage == 1) {
+            deadline = res->start_time;
+            deadline.tv_sec += (time_t)res->timeout_seconds;
+            signal_to_send = SIGTERM;
+          }
+          else if (res->timeout_stage == 2) {
+            deadline = res->term_sent_at;
+            deadline.tv_sec += 2;
+            signal_to_send = SIGKILL;
+          }
+          else {
+            continue;
+          }
+
+          if (now.tv_sec < deadline.tv_sec ||
+              (now.tv_sec == deadline.tv_sec && now.tv_nsec < deadline.tv_nsec)) {
+            continue;
+          }
+
+          if (!waiter_checked) {
+            dc->waiter_check_requested = 1;
+            while (dc->running && dc->waiter_check_requested) {
+              pthread_cond_wait(&dc->waiter_cond, &dc->lock);
+            }
+            if (!dc->running) {
+              break;
+            }
+
+            // The waiter may have removed reservations while the lock was released.
+            waiter_checked = 1;
+            i = 0;
+            continue;
+          }
+
+          int signal_sent = 0;
+          for (size_t j = 0; j < res->num_vms; j++) {
+            VM *vm = res->vms[j];
+
+            if (vm == NULL || vm->pgid <= 1) {
+              continue;
+            }
+
+            if (kill(-vm->pgid, signal_to_send) == 0) {
+              signal_sent = 1;
+            }
+            else if (errno != ESRCH) {
+              perror("Failed to send signal");
+            }
+          }
+
+          if (signal_sent) {
+            if (signal_to_send == SIGKILL) {
+              res->timeout_stage = 3;
+              notify_client = 1;
+            }
+            else if (clock_gettime(CLOCK_MONOTONIC, &res->term_sent_at) == 0) {
+              res->timeout_stage = 2;
+            }
+          }
+        }
+
+        if (notify_client && !res->timeout_notification_resolved) {
+          if (res->owner_connected && res->owner_pid > 0) {
+            if (kill(res->owner_pid, SIGUSR1) == 0) {
+              res->timeout_notification_sent = 1;
+            } else {
+              perror("Failed to send SIGUSR1");
+            }
+          }
+          res->timeout_notification_resolved = 1;
+        }
+      }
+    }
+    pthread_mutex_unlock(&dc->lock);
+    nanosleep(&interval, NULL);
+  }
+}
+
 int datacenter_init(DataCenter *dc) {
   if (dc == NULL)
     return 1;
@@ -95,6 +212,7 @@ int datacenter_init(DataCenter *dc) {
   dc->num_servers = 0;
   dc->num_vm_types = 0;
   dc->num_reservations = 0;
+  dc->waiter_check_requested = 0;
 
   int init_error = pthread_mutex_init(&dc->lock, NULL);
   if (init_error != 0) {
@@ -103,11 +221,36 @@ int datacenter_init(DataCenter *dc) {
     return 1;
   }
 
+  init_error = pthread_cond_init(&dc->waiter_cond, NULL);
+  if (init_error != 0) {
+    fprintf(stderr, "Failed to initialize VM waiting condition: %s\n",
+            strerror(init_error));
+    pthread_mutex_destroy(&dc->lock);
+    return 1;
+  }
+
   dc->running = 1;
   init_error = pthread_create(&dc->waiter_tid, NULL, datacenter_vm_wait_thread, (void*) dc);
   if (init_error != 0) {
     fprintf(stderr, "Failed to create VM waiting thread: %s\n",
             strerror(init_error));
+    pthread_cond_destroy(&dc->waiter_cond);
+    pthread_mutex_destroy(&dc->lock);
+    return 1;
+  }
+
+  init_error = pthread_create(&dc->monitor_tid, NULL, datacenter_timeout_thread, dc);
+
+  if (init_error != 0) {
+    pthread_mutex_lock(&dc->lock);
+    dc->running = 0;
+    pthread_mutex_unlock(&dc->lock);
+
+    pthread_join(dc->waiter_tid, NULL);
+
+    fprintf(stderr, "Failed to create monitor thread: %s\n",
+            strerror(init_error));
+    pthread_cond_destroy(&dc->waiter_cond);
     pthread_mutex_destroy(&dc->lock);
     return 1;
   }
@@ -119,9 +262,11 @@ void datacenter_destroy(DataCenter *dc) {
   // Set the stop flag under the lock so the waiter sees it consistently.
   pthread_mutex_lock(&dc->lock);
   dc->running = 0;
+  pthread_cond_signal(&dc->waiter_cond);
   pthread_mutex_unlock(&dc->lock);
 
   pthread_join(dc->waiter_tid, NULL);
+  pthread_join(dc->monitor_tid, NULL);
 
   for (size_t i = 0; i < dc->num_servers; i++) {
     for(size_t j = 0; j < dc->servers[i].num_hosted_vms; j++){
@@ -129,6 +274,7 @@ void datacenter_destroy(DataCenter *dc) {
     }
   }
   free(dc->servers);
+  pthread_cond_destroy(&dc->waiter_cond);
   pthread_mutex_destroy(&dc->lock);
 }
 

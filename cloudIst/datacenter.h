@@ -26,6 +26,9 @@ typedef struct DataCenter {
 
     int running;                 
     pthread_t waiter_tid;
+    pthread_cond_t waiter_cond;
+    int waiter_check_requested;
+    pthread_t monitor_tid;
 
     size_t local_cores;
 } DataCenter;

@@ -348,8 +348,7 @@ void cleanup_finished_vms(DataCenter *dc) {
         for (size_t j = 0; j < reservation->num_vms; j++) {
             VM *vm = reservation->vms[j];
 
-            if (vm == NULL || vm->state != VM_STATE_RUNNING ||
-                vm->pid != 0) {
+            if (vm == NULL || vm->state != VM_STATE_RUNNING || vm->pid != 0) {
                 continue;
             }
 
