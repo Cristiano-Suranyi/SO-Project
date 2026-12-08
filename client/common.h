@@ -70,6 +70,7 @@ typedef struct Reservation {
     size_t num_vms;                                 // Number of VMs in this reservation.
     size_t running_vms;                           
     ReservationState state;                         // State of the reservation.
+    unsigned int timeout_seconds;                   // TIMEOUT given in the R command
 } Reservation;
 
 #endif // COMMON_H

@@ -288,17 +288,66 @@ int cloudIst_define(VMType vm_type) {
 }
 
 int cloudIst_reserve(Reservation reservation) {
-    (void) reservation;
-    //TODO: send reserve command to the server (through the request pipe) and wait for the response (through the response pipe)
-    printf("Implement me pls\n");
-    return 0;
+    char op = (char) RESERVE;
+    char id[MAX_STRING_SIZE] = {0};
+    strncpy(id, reservation.id, MAX_STRING_SIZE - 1);
+
+    // Send the request field by field
+    if (write_all(req_fd, &op, sizeof(op)) != 1 ||
+        write_all(req_fd, id, sizeof(id)) != 1 ||
+        write_all(req_fd, &reservation.items_count, sizeof(size_t)) != 1) {
+        
+        fprintf(stderr, "Failed to send RESERVE request\n");
+        return 1;
+    }
+
+    for (size_t i = 0; i < reservation.items_count; i++) {
+        char type_id[MAX_STRING_SIZE] = {0};
+        strncpy(type_id, reservation.items[i].vm_type_id, MAX_STRING_SIZE - 1);
+
+        if (write_all(req_fd, type_id, sizeof(type_id)) != 1 ||
+            write_all(req_fd, &reservation.items[i].amount, sizeof(size_t)) != 1 ||
+            write_all(req_fd, &reservation.items[i].server_id, sizeof(size_t)) != 1) {
+
+            fprintf(stderr, "Failed to send RESERVE request\n");
+            return 1;
+        }
+    }
+
+    if (write_all(req_fd, &reservation.timeout_seconds, sizeof(unsigned int)) != 1) {
+        fprintf(stderr, "Failed to send RESERVE request\n");
+        return 1;
+    }
+
+    // The server only answers when the reservation is done (or failed)
+    char result = 1;
+    if (read_all(resp_fd, &result, sizeof(result)) != 1) {
+        fprintf(stderr, "Failed to read RESERVE response\n");
+        return 1;
+    }
+
+    return result != 0;
 }
 
 int cloudIst_run(char *reservation_id) {
-    (void) reservation_id;
-    //TODO: send run/arranca command to the server (through the request pipe) and wait for the response (through the response pipe)
-    printf("Implement me pls\n");
-    return 0;
+    char op = (char) EXE;
+    char id[MAX_STRING_SIZE] = {0};
+    strncpy(id, reservation_id, MAX_STRING_SIZE - 1);
+
+    if (write_all(req_fd, &op, sizeof(op)) != 1 ||
+        write_all(req_fd, id, sizeof(id)) != 1) {
+        
+        fprintf(stderr, "Failed to send RUN request\n");
+        return 1;
+    }
+
+    char result = 1;
+    if (read_all(resp_fd, &result, sizeof(result)) != 1) {
+        fprintf(stderr, "Failed to read RUN response\n");
+        return 1;
+    }
+
+    return result != 0;
 }
 
 int cloudIst_list_vms() {
