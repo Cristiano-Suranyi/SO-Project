@@ -96,7 +96,7 @@ void run_commands(int fd) {
             fflush(stdout);
         }
 
-    while (1) {
+    while (!got_sigusr1) {
         if (fd == STDIN_FILENO) {
             printf("> ");
             fflush(stdout);
@@ -105,7 +105,7 @@ void run_commands(int fd) {
         ParsedCommand cmd = {0};
         parse_cmd(fd, &cmd);
 
-        if (cmd.type == EOC)
+        if (got_sigusr1 || cmd.type == EOC)
             break;
         
         if (cmd.type == CMD_INVALID)
