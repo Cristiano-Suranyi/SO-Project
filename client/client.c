@@ -12,6 +12,14 @@
 
 void run_commands(int);
 
+// Set to 1 when the server sends SIGUSR1 (reservation timeout)
+static volatile sig_atomic_t got_sigusr1 = 0;
+
+static void sigusr1_handler(int sig) {
+    (void) sig;
+    got_sigusr1 = 1;
+}
+
 int main(int argc, char **argv){
     if (argc != 5 && argc != 6) {
         fprintf(stderr, "Usage: %s <client_id> <request_pipe_path> <response_pipe_path> <register_pipe_path> [.conf_file]\n", argv[0]);
@@ -47,11 +55,26 @@ int main(int argc, char **argv){
     }
     client_id = (unsigned int) parsed_long;
     
+    // No SA_RESTART: a blocking read() or nanosleep() is interrupted by the signal
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = sigusr1_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    if (sigaction(SIGUSR1, &sa, NULL) == -1) {
+        perror("sigaction");
+        return 1;
+    }
+
     if (cloudIst_connect(req_pipe_path, resp_pipe_path, register_pipe_path, client_id)) {
         return 1;
     }
 
     run_commands(input_fd);
+
+    if (got_sigusr1) {
+        fprintf(stderr, "Reservation timeout: the server terminated the VMs. Disconnecting.\n");
+    }
 
     int ret = 0;
 
