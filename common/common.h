@@ -1,7 +1,9 @@
 #ifndef COMMON__H
 #define COMMON__H
 #include <stddef.h>
+#include <pthread.h>
 #include <sys/types.h>
+#include <time.h>
 
 #include "constants.h"
 
@@ -31,6 +33,7 @@ typedef struct VM {
   VMType *type;   // VM type.
   Server *server; // Server where the VM is placed.
   pid_t pid;      // PID of executable file.
+  pid_t pgid;     // Process group ID.
   VMState state;  // State of the VM.
   int client_id;  //TODO use this in the List operation
 } VM;
@@ -70,6 +73,16 @@ typedef struct Reservation {
     size_t num_vms;                                 // Number of VMs in this reservation.
     size_t running_vms;                           
     ReservationState state;                         // State of the reservation.
+
+    unsigned int timeout_seconds;                  // Maximum execution time, in seconds.
+    unsigned int owner_client_id;                  // Client that created this reservation.
+    pid_t owner_pid;                               // Client process to notify on timeout.
+    struct timespec start_time;                    // Monotonic time when execution starts.
+    struct timespec term_sent_at;                  // Monotonic time when SIGTERM was sent.
+    unsigned int timeout_stage;                    // 0=not started, 1=armed, 2=TERM, 3=KILL.
+    int timeout_notification_sent;                 // SIGUSR1 was successfully sent.
+    int timeout_notification_resolved;             // Notification sent, skipped, or failed.
+    int owner_connected;                           // Updated under DataCenter.lock.
 } Reservation;
 
 #endif // COMMON_H

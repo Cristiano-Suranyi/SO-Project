@@ -15,98 +15,132 @@
 VMType *VMType_exists(DataCenter *dc, const char* type_id);
 
 /**
- * Simulates the placement of every VM requested in the reservation using a
- * temporary copy of each server's available resources. The Data Center state
- * is left unchanged regardless of the outcome.
+ * Validates request limits, VM types, server IDs and total server capacity.
+ * Takes dc->lock and resolves each item's vm_type pointer on success.
+ * Does not allocate VMs or debit resources; current availability is checked
+ * by reservation_try_apply instead.
  *
- * Validation fails if any requested server does not have enough available
- * resources to host all the requested VMs assigned to it or if the request 
- * does not have valid parameters (VM types that do not exist, invalid server ids).
- *
- * @param dc Data Center where the reservation will be validated.
- * @param reservation Reservation to validate.
- *
- * @return 0 if the reservation can be fully allocated.
- * @return 1 otherwise.
+ * @param dc Initialized Data Center.
+ * @param reservation Request whose items are validated and resolved.
+ * @return 0 on success, 1 for an invalid or impossible request.
  */
 int reservation_validate(DataCenter *dc, Reservation *reservation);
 
+/**
+ * Validates and attempts allocation once under a single dc->lock.
+ * Resolves item pointers, checks ownership-based duplicates and current
+ * capacity, then allocates VMs and stores the reservation on success.
+ * Does not wait for resources. The request must have zero internal counters
+ * and initialized ownership metadata; use datacenter_reserve_for_client
+ * to build it safely from a decoded client request.
+ *
+ * @return DC_RESERVE_OK, DC_RESERVE_ERROR or DC_RESERVE_RETRY.
+ */
 int reservation_try_apply(DataCenter *dc, Reservation *reservation);
 
 /**
- * Looks up a reservation by id and checks that it is pending.
+ * Looks up a reservation by owner and id and checks that it is pending.
+ * Caller must hold dc->lock.
  *
  * @param dc Pointer to a Data Center.
+ * @param client_id Id of the client owning the reservation.
  * @param reservation_id ID of the reservation to look up.
  *
  * @return Pointer to the Reservation if found and RES_STATE_PENDING.
  * @return NULL if not found or not in RES_STATE_PENDING (error is printed).
  */
-Reservation *find_pending_reservation(DataCenter *dc, const char *reservation_id);
+Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id,
+                                      const char *reservation_id);
 
 /**
- * Frees a VM, returns their resources to the corresponding hosting servers,
- * removes it from each server's hosted VM list.
- * 
- * @param dc Pointer to the Data Center containing the reservation.
- * @param term_vm pid of the terminating VM.
+ * Removes the VM from both arrays, returns its resources and frees it.
+ * The caller must hold dc->lock and ensure that the VM can be released.
+ * An empty slot has no effect.
+ *
+ * @param reservation Reservation containing the VM.
+ * @param vm_index Index within reservation->vms.
+ */
+void release_vm(Reservation *reservation, size_t vm_index);
+
+/**
+ * Releases VMs whose direct child was reaped and whose process group is gone.
+ * The caller must hold dc->lock. Reservation records are kept for finalization.
+ */
+void cleanup_finished_vms(DataCenter *dc);
+
+/**
+ * Marks the child as reaped under dc->lock, held by the caller.
+ * cleanup_finished_vms releases the VM when its process group is gone.
+ *
+ * @param dc Initialized Data Center containing the VM.
+ * @param term_vm Positive PID returned by waitpid.
  */
 void vm_destroy(DataCenter *dc, pid_t term_vm);
 
 /**
- * Removes finished reservation from the Data Center reservation
- * list. If called with a reservation with VMs in progress, nothing happens
+ * Removes a reservation record if running_vms is zero and attempts to remove
+ * its empty directory. Does not free its VM objects. Compacts reservations[],
+ * so pointers into that array may refer to a different record afterwards.
+ * Caller must hold dc->lock and release the VM objects/references first.
  *
- * @param dc Pointer to the Data Center containing the reservation.
- * @param reservation Pointer to the reservation to destroy.
+ * @param dc Data Center containing the reservation.
+ * @param reservation Pointer to a record in dc->reservations.
  */
 void reservation_destroy(DataCenter *dc, Reservation *reservation);
 
 /**
- * Builds the VM directory path (/tmp/CloudIST/<reserva>/<vm>), creates it
- * along with any missing parent, and recursively replicates the contents of
- * the VM type's input directory into it.
+ * Builds /tmp/CloudIST/<client_id>/<reservation_id>/<vm_id>, creates the
+ * client and reservation directories as needed, and recursively copies the
+ * VM type's input directory into the VM directory.
  *
  * Runs in the parent, before fork(), so that each VM gets its own private
  * copy of the inputs even when several VMs share the same VM type.
+ * The client namespace separates equal reservation IDs from different clients.
  *
+ * @param client_id Id of the client owning the reservation.
  * @param reservation_id Id of the reservation owning the VM.
  * @param vm Pointer to the VM whose directory is being prepared.
  * @param vm_dir Buffer that receives the resulting directory path.
  * @param size Size of the vm_dir buffer, in bytes.
  *
  * @return 0 on success.
- * @return 1 on error.
+ * @return 1 on error, including paths that do not fit in the buffers.
  */
-int vm_prepare_directory(const char *reservation_id, VM *vm, char *vm_dir, size_t size);
+int vm_prepare_directory(unsigned int client_id, const char *reservation_id,
+                         VM *vm, char *vm_dir, size_t size);
 
 /**
- * Runs in the child process after fork(): sets resource limits (RAM,
- * disk), moves into the VM's own directory and execs the VM's workload
- * under cpulimit. Never returns (either execs successfully or calls
- * exit(1) on failure).
+ * Runs only in the child after fork(): applies the RAM address-space limit,
+ * changes to vm_dir, redirects stdout to /dev/null and executes the workload
+ * through cpulimit. Uses strings prepared in the parent before fork().
+ * Never returns: exec replaces the process or _exit(1) terminates it.
  *
- * @param vm Pointer to the VM being spawned.
- * @param vm_dir Directory prepared by vm_prepare_directory(), used as the
- *               working directory of the workload.
+ * @param vm VM providing RAM requirements and the ID used in diagnostics.
+ * @param vm_dir VM directory prepared in the parent.
+ * @param exec_path Absolute workload executable path resolved in the parent.
+ * @param cpu_limit_str Decimal cpulimit percentage formatted in the parent.
  */
-void spawn_vm_child(DataCenter *dc, VM *vm, const char *vm_dir);
+void spawn_vm_child(VM *vm, const char *vm_dir,
+                    const char *exec_path, const char *cpu_limit_str);
 
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()
  * in each child and recording the pid/state in the parent.
+ * Prepares directories, the workload path and CPU limit string before fork().
+ * Caller holds dc->lock and initializes running_vms to zero; each successful
+ * fork increments it. On failure, already launched VMs remain tracked.
  *
+ * @param dc Configured Data Center used for resource calculations.
  * @param res Pointer to the Reservation whose VMs should be spawned.
  *
  * @return 0 on success.
- * @return 1 if any fork() call fails.
+ * @return 1 on preparation, fork or process group failure.
  */
 int spawn_all_vms(DataCenter *dc, Reservation *res);
 
 /**
- * Blocks until every running VM's process has exited, then destroys it using
- * vm_destroy(). The Reservation itself is embedded in DataCenter and is not
- * freed here.
+ * Waits for the reservation's remaining direct children during shutdown.
+ * Uses vm_destroy() to record each collected child.
  *
  * @param dc Pointer to the Data Center containing the reservation.
  * @param res Pointer to the Reservation whose VMs should be waited on.

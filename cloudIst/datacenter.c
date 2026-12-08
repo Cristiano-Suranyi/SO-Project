@@ -7,13 +7,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <fcntl.h>
+#include <limits.h>
+#include <math.h>
+#include <stdint.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <sys/types.h>
-#include <dirent.h>
 #include <unistd.h>
 
-#include "parser.h"
+#include "../common/protocol.h"
 
 
 static pthread_mutex_t print_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -34,31 +36,43 @@ void datacenter_printf(const char *format, ...) {
 
 void * datacenter_vm_wait_thread(void *arg) {
   DataCenter *dc = (DataCenter *) arg;
+  struct timespec interval = {0, 100000000L};
 
   while (1) {
-    // Read running under the same lock used when shutdown changes it.
+    // Keep the child PID valid while RUN can still use it.
     pthread_mutex_lock(&dc->lock);
-    int should_stop = !dc->running;
-    pthread_mutex_unlock(&dc->lock);
-
-    if (should_stop)
+    if (!dc->running) {
+      pthread_mutex_unlock(&dc->lock);
       break;
+    }
 
     int wstatus = 0;
-    pid_t term_pid = waitpid(-1, &wstatus, 0);
-
-    if (term_pid == -1 && errno == EINTR)
-      continue;
+    pid_t term_pid = waitpid(-1, &wstatus, WNOHANG);
 
     if (term_pid > 0) {
-      vm_destroy(dc, term_pid);
-    } else if (errno == ECHILD) {
-      // No child is available; pause to avoid spinning while the waiter is idle.
-      // There's a better way to do this, but it requires more complex synchronization.
-      sleep(1);
+        vm_destroy(dc, term_pid);
+        pthread_mutex_unlock(&dc->lock);
+        continue;
+    }
+    if (term_pid == -1 && errno == EINTR) {
+        pthread_mutex_unlock(&dc->lock);
+        continue;
+    }
+
+    if (term_pid == 0 || (term_pid == -1 && errno == ECHILD)) {
+        cleanup_finished_vms(dc);
+        if (dc->waiter_check_requested) {
+            dc->waiter_check_requested = 0;
+            pthread_cond_signal(&dc->waiter_cond);
+        }
+        pthread_mutex_unlock(&dc->lock);
+        nanosleep(&interval, NULL);
     } else {
-      perror("Failed to wait for VM");
-      sleep(1);
+        int wait_error = errno;
+        pthread_mutex_unlock(&dc->lock);
+        errno = wait_error;
+        perror("Failed to wait for VM");
+        sleep(1);
     }
   }
 
@@ -70,14 +84,135 @@ void * datacenter_vm_wait_thread(void *arg) {
     wait_for_all_vms(dc, &dc->reservations[i]);
   }
 
+  pthread_mutex_lock(&dc->lock);
+  cleanup_finished_vms(dc);
+  pthread_mutex_unlock(&dc->lock);
+
   return NULL;
 }
 
+static void *datacenter_timeout_thread(void *arg) {
+  DataCenter *dc = arg;
+  struct timespec interval = {0, 100000000L};
+
+  while (1) {
+    pthread_mutex_lock(&dc->lock);
+    if (!dc->running) {
+      pthread_mutex_unlock(&dc->lock);
+      return NULL;
+    }
+
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+      int waiter_checked = 0;
+      size_t i = 0;
+      while (i < dc->num_reservations) {
+        Reservation *res = &dc->reservations[i];
+        i++;
+
+        int notify_client = (res->timeout_stage == 3);
+        if (res->timeout_stage == 2) {
+          notify_client = 1;
+          for (size_t j = 0; j < res->num_vms; j++) {
+            if (res->vms[j] != NULL) {
+              notify_client = 0;
+              break;
+            }
+          }
+        }
+
+        if (!notify_client) {
+          struct timespec deadline;
+          int signal_to_send;
+
+          if (res->timeout_stage == 1) {
+            deadline = res->start_time;
+            deadline.tv_sec += (time_t)res->timeout_seconds;
+            signal_to_send = SIGTERM;
+          }
+          else if (res->timeout_stage == 2) {
+            deadline = res->term_sent_at;
+            deadline.tv_sec += 2;
+            signal_to_send = SIGKILL;
+          }
+          else {
+            continue;
+          }
+
+          if (now.tv_sec < deadline.tv_sec ||
+              (now.tv_sec == deadline.tv_sec && now.tv_nsec < deadline.tv_nsec)) {
+            continue;
+          }
+
+          if (!waiter_checked) {
+            dc->waiter_check_requested = 1;
+            while (dc->running && dc->waiter_check_requested) {
+              pthread_cond_wait(&dc->waiter_cond, &dc->lock);
+            }
+            if (!dc->running) {
+              break;
+            }
+
+            // The waiter may have removed reservations while the lock was released.
+            waiter_checked = 1;
+            i = 0;
+            continue;
+          }
+
+          int signal_sent = 0;
+          for (size_t j = 0; j < res->num_vms; j++) {
+            VM *vm = res->vms[j];
+
+            if (vm == NULL || vm->pgid <= 1) {
+              continue;
+            }
+
+            if (kill(-vm->pgid, signal_to_send) == 0) {
+              signal_sent = 1;
+            }
+            else if (errno != ESRCH) {
+              perror("Failed to send signal");
+            }
+          }
+
+          if (signal_sent) {
+            if (signal_to_send == SIGKILL) {
+              res->timeout_stage = 3;
+              notify_client = 1;
+            }
+            else if (clock_gettime(CLOCK_MONOTONIC, &res->term_sent_at) == 0) {
+              res->timeout_stage = 2;
+            }
+          }
+        }
+
+        if (notify_client && !res->timeout_notification_resolved) {
+          if (res->owner_connected && res->owner_pid > 0) {
+            if (kill(res->owner_pid, SIGUSR1) == 0) {
+              res->timeout_notification_sent = 1;
+            } else {
+              perror("Failed to send SIGUSR1");
+            }
+          }
+          res->timeout_notification_resolved = 1;
+        }
+      }
+    }
+    pthread_mutex_unlock(&dc->lock);
+    nanosleep(&interval, NULL);
+  }
+}
+
 int datacenter_init(DataCenter *dc) {
+  if (dc == NULL)
+    return 1;
+
+  dc->local_cores = 0;
   dc->servers = NULL;
   dc->num_servers = 0;
   dc->num_vm_types = 0;
   dc->num_reservations = 0;
+  dc->waiter_check_requested = 0;
 
   int init_error = pthread_mutex_init(&dc->lock, NULL);
   if (init_error != 0) {
@@ -86,11 +221,36 @@ int datacenter_init(DataCenter *dc) {
     return 1;
   }
 
+  init_error = pthread_cond_init(&dc->waiter_cond, NULL);
+  if (init_error != 0) {
+    fprintf(stderr, "Failed to initialize VM waiting condition: %s\n",
+            strerror(init_error));
+    pthread_mutex_destroy(&dc->lock);
+    return 1;
+  }
+
   dc->running = 1;
   init_error = pthread_create(&dc->waiter_tid, NULL, datacenter_vm_wait_thread, (void*) dc);
   if (init_error != 0) {
     fprintf(stderr, "Failed to create VM waiting thread: %s\n",
             strerror(init_error));
+    pthread_cond_destroy(&dc->waiter_cond);
+    pthread_mutex_destroy(&dc->lock);
+    return 1;
+  }
+
+  init_error = pthread_create(&dc->monitor_tid, NULL, datacenter_timeout_thread, dc);
+
+  if (init_error != 0) {
+    pthread_mutex_lock(&dc->lock);
+    dc->running = 0;
+    pthread_mutex_unlock(&dc->lock);
+
+    pthread_join(dc->waiter_tid, NULL);
+
+    fprintf(stderr, "Failed to create monitor thread: %s\n",
+            strerror(init_error));
+    pthread_cond_destroy(&dc->waiter_cond);
     pthread_mutex_destroy(&dc->lock);
     return 1;
   }
@@ -102,9 +262,11 @@ void datacenter_destroy(DataCenter *dc) {
   // Set the stop flag under the lock so the waiter sees it consistently.
   pthread_mutex_lock(&dc->lock);
   dc->running = 0;
+  pthread_cond_signal(&dc->waiter_cond);
   pthread_mutex_unlock(&dc->lock);
 
   pthread_join(dc->waiter_tid, NULL);
+  pthread_join(dc->monitor_tid, NULL);
 
   for (size_t i = 0; i < dc->num_servers; i++) {
     for(size_t j = 0; j < dc->servers[i].num_hosted_vms; j++){
@@ -112,253 +274,76 @@ void datacenter_destroy(DataCenter *dc) {
     }
   }
   free(dc->servers);
+  pthread_cond_destroy(&dc->waiter_cond);
   pthread_mutex_destroy(&dc->lock);
 }
 
-static int process_config_file(DataCenter *dc, char * config_path) {
-  int config_fd = open(config_path, O_RDONLY);
-  if(config_fd == -1) {
-    fprintf(stderr, "Cannot open %s config file\n", config_path);
-    return 1;
-  }
-
-  int is_reservation_pending = 0;
-  
-  while(1) {
-    switch (get_next_command(config_fd)) {
-      case CMD_DEFINE: {
-          VMType vmtype;
-
-          if (parse_define(config_fd, &vmtype) != 0) {
-              fprintf(stderr, "Invalid define command.\n");
-              continue;
-          }
-
-          if(datacenter_define_VM(dc, &vmtype) != 0){
-              fprintf(stderr, "Failed to define VM.\n");
-              return 1;
-          }
-
-          datacenter_printf("VM successfully defined!\n");
-
-          break;
-      }
-
-      case CMD_RESERVE: {
-          Reservation reservation = {0};
-
-          size_t num_items = parse_reserve(config_fd, &reservation, MAX_RESERVATIONS_ITEMS);
-
-          if(is_reservation_pending) {
-              fprintf(stderr, "Only one reserveation allowed per .conf file.\n");
-              continue;
-          }
-
-          if (num_items == 0) {
-              fprintf(stderr, "Invalid reserve command. See H (help) for usage.\n");
-              continue;
-          }
-
-          if (datacenter_reserve(dc, &reservation) != 0) {
-              fprintf(stderr, "Failed to reserve VMs.\n");
-              return 1;
-          }
-
-          is_reservation_pending = 1;
-
-          datacenter_printf("Reservation made successfully!\n");
-
-          break;
-      }
-
-      case CMD_EXECUTE:
-        char id[MAX_STRING_SIZE];
-
-        if(!is_reservation_pending) {
-              fprintf(stderr, "No reservation pending execution.\n");
-              continue;
-        }
-
-        if(parse_execute(config_fd, id) != 0){
-            fprintf(stderr, "Invalid execute command. See H (help) for usage.\n");
-            continue;
-        }
-
-        if (datacenter_execute(dc, id) != 0) {
-            fprintf(stderr, "Failed to execute reservation.\n");
-            continue;
-        }
-
-        datacenter_printf("Finished reservation execution!\n");
-
-        break;
-
-      case CMD_LIST:
-          if (datacenter_list(dc) != 0) {
-              fprintf(stderr, "Failed to list VMs.\n");
-              continue;
-          }
-
-          break;
-
-      case CMD_WAIT:
-          unsigned int delay;
-
-          if(parse_wait(config_fd, &delay) != 0){
-              fprintf(stderr, "Invalid wait command. See H (help) for usage.\n");
-              continue;
-          }
-
-          datacenter_wait(delay);
-          break;
-
-      case CMD_INVALID:
-          fprintf(stderr, "Invalid Command. See H (help) for usage.\n");
-          break;
-
-      case EOC:
-        return 0;
-
-      case CMD_EMPTY:
-        continue;
-
-      default: 
-          datacenter_printf("Invalid command.\n");
-          return 1;
-    }
-  }
-}
-
-struct config_queue {
-    DataCenter * dc;
-    const char * input_dir;
-    struct dirent ** entries;
-    int num_entries;
-    int next;
-    pthread_mutex_t lock;
-};
-
-static void * datacenter_config_consumer_thread(void * arg) {
-  struct config_queue * queue = (struct config_queue*) arg;
-  size_t input_f_size = strlen(queue->input_dir);
-
-  while(1) {
-    pthread_mutex_lock(&queue->lock);
-    if(queue->next >= queue->num_entries) {
-      pthread_mutex_unlock(&queue->lock);
-      break;
-    }
-    int i = queue->next++;
-    pthread_mutex_unlock(&queue->lock);
-
-    size_t f_size = strlen(queue->entries[i]->d_name);
-    size_t filename_size = input_f_size + 1 + f_size + 1;
-    char *config_path = malloc(filename_size);
-
-    snprintf(config_path, filename_size, "%s/%s", queue->input_dir, queue->entries[i]->d_name);
-
-    if(process_config_file(queue->dc, config_path)) {
-      fprintf(stderr, "Invalid config file %s!\n", config_path);
-    }
-
-    free(config_path);
-  }
-
-  return NULL;
-}
-
-static int is_config_file(const struct dirent *dent) {
-    size_t f_size = strlen(dent->d_name);
-
-    if(f_size < 5)
-        return 0;
-
-    return strcmp(dent->d_name + (f_size-5), ".conf") == 0;
-}
-
-static int datacenter_process_all_config_files(DataCenter * dc, char * input_dir, size_t num_workers) {
-    struct dirent **entries;
-    int ret = 0;
-
-    int num_entries = scandir(input_dir, &entries, is_config_file, alphasort);
-
-    if(num_entries < 0) {
-        fprintf(stderr, "Invalid input directory.\n");
-        return 1;
-    }
-
-    struct config_queue queue = {
-        .dc = dc,
-        .input_dir = input_dir,
-        .entries = entries,
-        .num_entries = num_entries,
-        .next = 0,
-    };
-    pthread_mutex_init(&queue.lock, NULL);
-
-    if(num_workers > (size_t) num_entries)
-        num_workers = (size_t) num_entries;
-
-    pthread_t pids[num_workers > 0 ? num_workers : 1];
-    size_t num_threads = 0;
-
-    for(; num_threads < num_workers; num_threads++) {
-        if(pthread_create(pids+num_threads, NULL, datacenter_config_consumer_thread, (void*) &queue)) {
-          fprintf(stderr, "Failed to create config parsing threads.\n");
-          ret = 1;
-          break;
-        }
-    }
-
-    if(num_threads == 0)
-        datacenter_config_consumer_thread(&queue);
-
-    for(size_t j = 0; j < num_threads; j++) {
-        pthread_join(pids[j], NULL);
-    }
-
-    pthread_mutex_destroy(&queue.lock);
-
-    for (int i = 0; i < num_entries; i++) {
-        free(entries[i]);
-    }
-    free(entries);
-
-    return ret;
-}
-
-int datacenter_run(DataCenter *dc, size_t num_servers, Resources *resources, char * input_dir, size_t num_workers, size_t local_cores) {
-  if (num_servers == 0 || resources->ram == 0 || resources->disk == 0 || resources->cpu <= 0.0) {
+int datacenter_configure(DataCenter *dc, size_t num_servers, const Resources *resources_per_server, size_t local_cores) {
+  if (dc == NULL || resources_per_server == NULL || num_servers == 0 ||
+      num_servers > SIZE_MAX / sizeof(Server) || local_cores == 0 ||
+      resources_per_server->ram == 0 || resources_per_server->disk == 0 ||
+      !isfinite(resources_per_server->cpu) || resources_per_server->cpu <= 0.0) {
     fprintf(stderr, "Invalid configuration values.\n");
     return 1;
   }
 
-  dc->servers = (Server*)malloc(num_servers*sizeof(Server));
+  pthread_mutex_lock(&dc->lock);
+  if (dc->servers != NULL) {
+    pthread_mutex_unlock(&dc->lock);
+    return 1;
+  }
 
-  if(dc->servers == NULL){
+  Server *servers = calloc(num_servers, sizeof(*servers));
+  if (servers == NULL) {
+    pthread_mutex_unlock(&dc->lock);
     fprintf(stderr, "Failed to allocate memory for servers.\n");
     return 1;
   }
 
   for (size_t i = 0; i < num_servers; i++) {
-    dc->servers[i].id = i+1;
-    dc->servers[i].total = *resources;
-    dc->servers[i].available = *resources;
-    dc->servers[i].num_hosted_vms = 0;
+    servers[i].id = i + 1;
+    servers[i].total = *resources_per_server;
+    servers[i].available = *resources_per_server;
   }
 
+  dc->servers = servers;
   dc->num_servers = num_servers;
   dc->local_cores = local_cores;
-
-  if(datacenter_process_all_config_files(dc, input_dir, num_workers)) {
-    fprintf(stderr, "Failed to parse all config files.\n");
-    return 1;
-  }
-
+  pthread_mutex_unlock(&dc->lock);
   return 0;
 }
 
+int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server){
+  if (dc == NULL || num_servers == NULL || resources_per_server == NULL) { //nao configurado
+        return 1;
+    }
+
+    if (pthread_mutex_lock(&dc->lock) != 0) {
+        return 1;
+    }
+
+    int configured = dc->servers != NULL && dc->num_servers > 0;
+
+    if (configured) {
+        *num_servers = dc->num_servers;
+        *resources_per_server = dc->servers[0].total;
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+
+    return configured ? 0 : 1;
+}
+
 int datacenter_define_VM(DataCenter *dc, VMType *type){
+    if (dc == NULL || type == NULL || type->id[0] == '\0' ||
+        memchr(type->id, '\0', sizeof(type->id)) == NULL ||
+        memchr(type->exec_path, '\0', sizeof(type->exec_path)) == NULL ||
+        memchr(type->input_folder, '\0', sizeof(type->input_folder)) == NULL ||
+        type->required.ram == 0 || type->required.disk == 0 ||
+        !isfinite(type->required.cpu) || type->required.cpu <= 0.0) {
+        return 1;
+    }
+
     if (!file_exists(type->exec_path)) {
         fprintf(stderr, "Invalid executable path %s.\n", type->exec_path);
         return 1;
@@ -396,13 +381,13 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
 
     while(1) {
         switch(reservation_try_apply(dc, reservation)) {
-            case 0: // success
+            case DC_RESERVE_OK: // success
                 return 0;
 
-            case 2: // failure, don't try again
+            case DC_RESERVE_ERROR: // failure, don't try again
                 return 1;
 
-            case 1: // failure, resources in used
+            case DC_RESERVE_RETRY: // temporary lack of resources
 
                 fprintf(stderr, "No enough current capacity. Waiting...\n");
                 // Wait for 1 second before trying again 
@@ -416,18 +401,131 @@ int datacenter_reserve(DataCenter *dc, Reservation *reservation) {
     }  
 }
 
-int datacenter_execute(DataCenter *dc, const char *reservation_id) {
-    pthread_mutex_lock(&dc->lock);
-    Reservation *res = find_pending_reservation(dc, reservation_id);
+int datacenter_reserve_for_client(DataCenter *dc, Reservation *request, unsigned int client_id, pid_t client_pid) {
 
-    if (!res) {
+    if (dc == NULL || request == NULL || client_pid <= 0 || client_id > INT_MAX ||
+        request->items_count == 0 || request->items_count > MAX_RESERVATIONS_ITEMS ||
+        request->id[0] == '\0' || memchr(request->id, '\0', sizeof(request->id)) == NULL) {
+      return DC_RESERVE_ERROR;
+    }
+
+    Reservation reservation = {0};
+    memcpy(reservation.id, request->id, sizeof(reservation.id));
+    reservation.items_count = request->items_count;
+    reservation.timeout_seconds = request->timeout_seconds;
+    reservation.owner_client_id = client_id;
+    reservation.owner_pid = client_pid;
+    reservation.owner_connected = 1;
+
+    for (size_t i = 0; i < request->items_count; i++) {
+        const ReservationItem *item = &request->items[i];
+
+        if (item->vm_type_id[0] == '\0' || memchr(item->vm_type_id, '\0', sizeof(item->vm_type_id)) == NULL) {
+            return DC_RESERVE_ERROR;
+        }
+
+        memcpy(reservation.items[i].vm_type_id, item->vm_type_id, sizeof(reservation.items[i].vm_type_id));
+        reservation.items[i].amount = item->amount;
+        reservation.items[i].server_id = item->server_id;
+    }
+
+    return reservation_try_apply(dc, &reservation);
+}
+
+void datacenter_disconnect_client(DataCenter *dc, unsigned int client_id) {
+    if (dc == NULL){
+        return;
+    }
+
+    pthread_mutex_lock(&dc->lock);
+
+    for (size_t i = 0; i < dc->num_reservations; i++) {
+        if (dc->reservations[i].owner_client_id == client_id)
+            dc->reservations[i].owner_connected = 0;
+    }
+
+    size_t i = 0;
+    while (i < dc->num_reservations) {
+        Reservation *reservation = &dc->reservations[i];
+        if (reservation->owner_client_id != client_id ||
+            reservation->state != RES_STATE_PENDING) {
+            i++;
+            continue;
+        }
+
+        for (size_t j = 0; j < reservation->num_vms; j++) {
+            release_vm(reservation, j);
+        }
+
+        memmove(&dc->reservations[i], &dc->reservations[i + 1], (dc->num_reservations - i - 1) * sizeof(Reservation));
+        dc->num_reservations--;
+        memset(&dc->reservations[dc->num_reservations], 0, sizeof(Reservation));
+        
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+}
+
+/* Caller holds dc->lock. The reaper cleans up any children we started. */
+static void handle_partial_execution(Reservation *res) {
+    res->start_time = (struct timespec){0};
+    res->timeout_stage = 0;
+    if (res->running_vms == 0) {
+        return;
+    }
+
+    res->state = RES_STATE_RUNNING;
+    for (size_t i = 0; i < res->num_vms; i++) {
+        VM *vm = res->vms[i];
+        if (vm->pid == 0) {
+            release_vm(res, i);
+            continue;
+        }
+
+        if (vm->pgid == 0) {
+            if (kill(vm->pid, SIGKILL) == -1 && errno != ESRCH) {
+                perror("Failed to stop VM after RUN error");
+            }
+
+            // The child may have created its group just before it was stopped.
+            if (getpgid(vm->pid) == vm->pid) {
+                vm->pgid = vm->pid;
+            }
+        }
+        if (vm->pgid > 1 && kill(-vm->pgid, SIGKILL) == -1 && errno != ESRCH) {
+            perror("Failed to stop VM group after RUN error");
+        }
+    }
+}
+
+
+int datacenter_execute(DataCenter *dc, const char *reservation_id) {
+    return datacenter_execute_for_client(dc, reservation_id, 0);
+}
+
+int datacenter_execute_for_client(DataCenter *dc, const char *reservation_id, unsigned int client_id) {
+    if (dc == NULL || reservation_id == NULL || reservation_id[0] == '\0' ||
+        strnlen(reservation_id, MAX_STRING_SIZE) == MAX_STRING_SIZE) {
+        return 1;
+    }
+
+    pthread_mutex_lock(&dc->lock);
+    Reservation *res = find_pending_reservation(dc, client_id, reservation_id);
+
+    if (!res || res->num_vms == 0) {
         pthread_mutex_unlock(&dc->lock);
         return 1;
     }
 
-    // Must be set before spawn_all_vms, otherwise might race with the waiting thread
-    res->running_vms = res->num_vms;
+    if (clock_gettime(CLOCK_MONOTONIC, &res->start_time) != 0) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+    res->timeout_stage = 1;
+
+    res->running_vms = 0;
     if (spawn_all_vms(dc, res) != 0) {
+        handle_partial_execution(res);
         pthread_mutex_unlock(&dc->lock);
         return 1;
     }
@@ -436,6 +534,71 @@ int datacenter_execute(DataCenter *dc, const char *reservation_id) {
 
     pthread_mutex_unlock(&dc->lock);
 
+    return 0;
+}
+
+int datacenter_snapshot_vms(DataCenter *dc, VMListEntry **entries, size_t *count) {
+    if (entries != NULL){
+      *entries = NULL;
+    }
+    if (count != NULL){
+      *count = 0;
+    }
+    if (dc == NULL || entries == NULL || count == NULL){
+      return 1;
+    }
+
+    if (pthread_mutex_lock(&dc->lock) != 0){
+      return 1;
+    }
+
+    size_t total = 0;
+    for (size_t i = 0; i < dc->num_servers; i++) {
+        if (dc->servers[i].num_hosted_vms > SIZE_MAX - total) {
+            pthread_mutex_unlock(&dc->lock);
+            return 1;
+        }
+        total += dc->servers[i].num_hosted_vms;
+    }
+
+    if (total == 0) {
+        pthread_mutex_unlock(&dc->lock);
+        return 0;
+    }
+
+    if (total > SIZE_MAX / sizeof(VMListEntry)) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+
+    VMListEntry *snapshot = calloc(total, sizeof(*snapshot));
+    if (snapshot == NULL) {
+        pthread_mutex_unlock(&dc->lock);
+        return 1;
+    }
+
+    size_t index = 0;
+    for (size_t i = 0; i < dc->num_servers; i++) {
+        Server *server = &dc->servers[i];
+        for (size_t j = 0; j < server->num_hosted_vms; j++) {
+            VM *vm = server->hosted_vms[j];
+            VMListEntry *entry = &snapshot[index++];
+
+            memcpy(entry->vm_id, vm->id, sizeof(entry->vm_id));
+            entry->vm_id[sizeof(entry->vm_id) - 1] = '\0';
+
+            memcpy(entry->vm_type_id, vm->type->id, sizeof(entry->vm_type_id));
+            entry->vm_type_id[sizeof(entry->vm_type_id) - 1] = '\0';
+            
+            entry->client_id = vm->client_id;
+            entry->server_id = server->id;
+            entry->vm_state = (char)vm->state;
+        }
+    }
+
+    pthread_mutex_unlock(&dc->lock);
+    *entries = snapshot;
+    *count = total;
     return 0;
 }
 
