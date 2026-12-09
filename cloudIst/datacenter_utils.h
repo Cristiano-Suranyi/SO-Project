@@ -124,7 +124,7 @@ void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path);
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()
  * in each child and recording the pid/state in the parent.
- *  * Prepares directories and the workload path before fork().
+ * Prepares directories and the workload path before fork().
  * Caller holds dc->lock and initializes running_vms to zero; each successful
  * fork increments it. On failure, already launched VMs remain tracked.
  *

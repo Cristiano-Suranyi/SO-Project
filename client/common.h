@@ -32,7 +32,7 @@ typedef struct VM {
   Server *server; // Server where the VM is placed.
   pid_t pid;      // PID of executable file.
   VMState state;  // State of the VM.
-  int client_id;  //TODO use this in the List operation
+  int client_id;  // Client that owns the VM (shown in the List operation)
 } VM;
 
 typedef struct Server {
