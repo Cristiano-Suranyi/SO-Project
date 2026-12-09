@@ -35,7 +35,7 @@ typedef struct VM {
   pid_t pid;      // PID of executable file.
   pid_t pgid;     // Process group ID.
   VMState state;  // State of the VM.
-  int client_id;  //TODO use this in the List operation
+  int client_id;  // Client that owns the VM (shown in the List operation)
 } VM;
 
 typedef struct Server {

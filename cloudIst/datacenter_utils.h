@@ -128,7 +128,7 @@ void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path);
  * Caller holds dc->lock and initializes running_vms to zero; each successful
  * fork increments it. On failure, already launched VMs remain tracked.
  *
- * @param dc Configured Data Center used for resource calculations.
+ * @param dc Configured Data Center (no longer used without cpulimit).
  * @param res Pointer to the Reservation whose VMs should be spawned.
  *
  * @return 0 on success.
