@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../common/protocol.h"
@@ -206,19 +207,28 @@ static int handle_list(int resp_fd) {
 
 // Serves one client from the CONNECT until the DISCONNECT (or until the client dies)
 static void handle_session(ConnectRequest *client) {
-    // Same order as the client (request first, then response) to avoid deadlock
-    int req_fd = open(client->req_path, O_RDONLY);
+    // O_NONBLOCK: open() does not get stuck if the client died after the CONNECT
+    int req_fd = open(client->req_path, O_RDONLY | O_NONBLOCK);
     if (req_fd == -1) {
         perror("open request pipe");
         return;
     }
 
-    int resp_fd = open(client->resp_path, O_WRONLY);
-    if (resp_fd == -1) {
-        perror("open response pipe");
-        close(req_fd);
-        return;
+    // The response pipe only opens when the client opens it too (ENXIO until then).
+    // Try again every 100 ms while the client process is still alive.
+    struct timespec wait_time = {0, 100000000L};
+    int resp_fd;
+    while ((resp_fd = open(client->resp_path, O_WRONLY | O_NONBLOCK)) == -1) {
+        if (errno != ENXIO || kill(client->client_pid, 0) == -1) {
+            close(req_fd);
+            return;
+        }
+        nanosleep(&wait_time, NULL);
     }
+
+    // From now on, read() and write() block as usual
+    fcntl(req_fd, F_SETFL, 0);
+    fcntl(resp_fd, F_SETFL, 0);
 
     int has_reserved = 0;
     int connected = (send_connect_response(resp_fd) == 0);
