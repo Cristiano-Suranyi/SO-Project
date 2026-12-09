@@ -112,20 +112,19 @@ int vm_prepare_directory(unsigned int client_id, const char *reservation_id,
 /**
  * Runs only in the child after fork(): applies the RAM address-space limit,
  * changes to vm_dir, redirects stdout to /dev/null and executes the workload
- * through cpulimit. Uses strings prepared in the parent before fork().
+ * directly (without cpulimit). Uses strings prepared in the parent before fork().
  * Never returns: exec replaces the process or _exit(1) terminates it.
  *
  * @param vm VM providing RAM requirements and the ID used in diagnostics.
  * @param vm_dir VM directory prepared in the parent.
  * @param exec_path Absolute workload executable path resolved in the parent.
- * @param cpu_limit_str Decimal cpulimit percentage formatted in the parent.
  */
 void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path);
 
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()
  * in each child and recording the pid/state in the parent.
- * Prepares directories, the workload path and CPU limit string before fork().
+ *  * Prepares directories and the workload path before fork().
  * Caller holds dc->lock and initializes running_vms to zero; each successful
  * fork increments it. On failure, already launched VMs remain tracked.
  *
