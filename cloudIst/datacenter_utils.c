@@ -481,25 +481,7 @@ int vm_prepare_directory(unsigned int client_id, const char *reservation_id, VM 
 	return 0;
 }
 
-// CPULIMIT = 100 * VM vCPUs * local cores selected for CloudIST
-//            / (vCPUs per server * number of servers)
-// May exceed 100; its maximum is 100 * local cores.
-static long vm_cpu_limit(DataCenter *dc, VMType *type) {
-	double limit = 100.0 * type->required.cpu * (double) dc->local_cores
-	               / (dc->servers[0].total.cpu * (double) dc->num_servers);
-	long max_limit = 100 * (long) dc->local_cores;
-	long rounded = lround(limit);
-
-	if (rounded < 1)
-		return 1;
-
-	if (rounded > max_limit)
-		return max_limit;
-
-	return rounded;
-}
-
-void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path, const char *cpu_limit_str) {
+void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path) {
 	// RAM
 	struct rlimit mem_limit;
 	rlim_t ram_bytes = (rlim_t)vm->type->required.ram * 1024 * 1024 * 1024;
@@ -533,14 +515,8 @@ void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path, const cha
 	}
 	close(null_fd);
 
-	execlp("cpulimit",
-					"cpulimit",
-					"-q",                 // Mute messages like "process XXXX detected/dead!".
-					"-f",                 // Makes cpu limit run on the foreground.
-					"-l", cpu_limit_str,
-					"--",
-					exec_path,
-					NULL);
+	// the VM runs the executable directly, without cpulimit
+	execl(exec_path, exec_path, (char *) NULL);
 	// failed to exec
 	const char message[] = "Failed to execute VM.\n";
 	write(STDERR_FILENO, message, sizeof(message) - 1);
@@ -549,6 +525,7 @@ void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path, const cha
 
 /* Caller must hold dc->lock. */
 int spawn_all_vms(DataCenter *dc, Reservation *res) {
+	(void) dc; // only used to compute the cpulimit percentage
 	for (size_t i = 0; i < res->num_vms; i++) {
 		VM *vm = res->vms[i];
 
@@ -558,9 +535,6 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 				fprintf(stderr, "Failed to prepare directory for VM %s.\n", vm->id);
 				return 1;
 		}
-
-		char cpu_limit_str[32];
-		snprintf(cpu_limit_str, sizeof(cpu_limit_str),"%ld", vm_cpu_limit(dc, vm->type));
 
 		char exec_path[MAX_PATH_SIZE];
 		if (absolute_path(vm->type->exec_path, exec_path, sizeof(exec_path)) != 0) {
@@ -580,7 +554,7 @@ int spawn_all_vms(DataCenter *dc, Reservation *res) {
 					write(STDERR_FILENO, message, sizeof(message) - 1);
 					_exit(1);
 				}
-				spawn_vm_child(vm, vm_dir, exec_path, cpu_limit_str); // does not return
+				spawn_vm_child(vm, vm_dir, exec_path); // does not return
 		} else {
 				vm->pid = pid;
 				vm->state = VM_STATE_RUNNING;

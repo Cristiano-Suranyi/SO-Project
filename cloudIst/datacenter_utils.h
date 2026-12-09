@@ -120,8 +120,7 @@ int vm_prepare_directory(unsigned int client_id, const char *reservation_id,
  * @param exec_path Absolute workload executable path resolved in the parent.
  * @param cpu_limit_str Decimal cpulimit percentage formatted in the parent.
  */
-void spawn_vm_child(VM *vm, const char *vm_dir,
-                    const char *exec_path, const char *cpu_limit_str);
+void spawn_vm_child(VM *vm, const char *vm_dir, const char *exec_path);
 
 /**
  * Forks one child per VM in the reservation, calling spawn_vm_child()
