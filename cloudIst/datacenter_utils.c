@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdbool.h>
+#include <pthread.h>
+#include <math.h>
 
 /* Caller must hold dc->lock. */
 VMType *VMType_exists(DataCenter *dc, const char* type_id){
@@ -35,30 +38,22 @@ VMType *VMType_exists(DataCenter *dc, const char* type_id){
 static int reservation_exists(DataCenter *dc, const char* reservation_id, unsigned int client_id){
 	for(size_t i = 0; i < dc->num_reservations; i++){
 		if(dc->reservations[i].owner_client_id == client_id &&
-           strncmp(reservation_id, dc->reservations[i].id, MAX_STRING_SIZE) == 0){
+           	strncmp(reservation_id, dc->reservations[i].id, MAX_STRING_SIZE) == 0){
 			return 1;
 		}
 	}
 	return 0;
 }
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdbool.h>
-#include <pthread.h>
-#include <math.h>
-
 /* Caller must hold dc->lock. */
 static int reservation_validate_locked(DataCenter *dc, Reservation *reservation) {
 
 	if (dc == NULL || reservation == NULL || reservation->items_count == 0 || reservation->items_count > MAX_RESERVATIONS_ITEMS) {
-    return 1;
+    	return 1;
 	}
 
-
 	if (dc->servers == NULL || dc->num_servers == 0) {
-    return 1;
+    	return 1;
 	}
 
 	Resources total_resourcers[dc->num_servers];
@@ -198,14 +193,12 @@ static int reservation_apply(DataCenter *dc, Reservation *reservation){
 	return 0;
 }
 
-
 /* Caller must hold dc->lock. */
 static int reservation_try_apply_locked(DataCenter *dc, Reservation *reservation) {
 	Resources available_resourcers[dc->num_servers];
 	size_t saved_num_hosted_vms[dc->num_servers];
 	memset(available_resourcers, 0, sizeof(available_resourcers));
 	memset(saved_num_hosted_vms, 0, sizeof(saved_num_hosted_vms));
-
 
 	if (reservation_exists(dc, reservation->id, reservation->owner_client_id)) {
 		fprintf(stderr, "Reservation with id %s already exists.\n", reservation->id);
@@ -241,7 +234,6 @@ static int reservation_try_apply_locked(DataCenter *dc, Reservation *reservation
 			saved_num_hosted_vms[server_idx]++;
 		}
 	}
-	
 
     if (reservation_apply(dc, reservation) != 0)
         return DC_RESERVE_ERROR;
@@ -269,7 +261,6 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation){
 	pthread_mutex_unlock(&dc->lock);
 	return result;
 }
-
 
 /* Caller must hold dc->lock. */
 Reservation *find_pending_reservation(DataCenter *dc, unsigned int client_id, const char *reservation_id) {
