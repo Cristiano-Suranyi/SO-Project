@@ -314,7 +314,7 @@ int datacenter_configure(DataCenter *dc, size_t num_servers, const Resources *re
 }
 
 int datacenter_get_specs(DataCenter *dc, size_t *num_servers, Resources *resources_per_server){
-  if (dc == NULL || num_servers == NULL || resources_per_server == NULL) { //nao configurado
+  if (dc == NULL || num_servers == NULL || resources_per_server == NULL) { //not yet configurated
         return 1;
     }
 

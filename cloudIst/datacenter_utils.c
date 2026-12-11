@@ -259,10 +259,12 @@ int reservation_try_apply(DataCenter *dc, Reservation *reservation){
 
 	int result = reservation_validate_locked(dc, reservation);
 
-	if (result == 0)
+	if (result == 0) {
 		result = reservation_try_apply_locked(dc, reservation);
-	else
+	}
+	else {
 		result = DC_RESERVE_ERROR;
+	}
 
 	pthread_mutex_unlock(&dc->lock);
 	return result;
